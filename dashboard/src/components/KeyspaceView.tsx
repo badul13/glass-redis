@@ -1,68 +1,67 @@
+import { useState } from 'react'
 import type { KeyspaceSnapshot } from '../types'
 import { bytes, millis } from '../format'
+import { useSortedSet } from '../useSortedSet'
+import { Column } from './Fields'
+import { SortedSetView } from './SortedSetView'
 
-/** 만료됐지만 아직 안 지워진 키는 stale 표시 */
-export function KeyspaceView({
-  snapshot,
-  selectedKey,
-  onSelect,
-}: {
-  snapshot: KeyspaceSnapshot | null
-  selectedKey: string | null
-  onSelect: (key: string) => void
-}) {
+/**
+ * 키 목록 + 고른 zset 내부 구조
+ * - ttl: 만료 없음 -1, 만료 시각 지났는데 남은 키는 음수
+ */
+export function KeyspaceView({ snapshot }: { snapshot: KeyspaceSnapshot | null }) {
+  const [selected, setSelected] = useState<string | null>(null)
+  const sortedSet = useSortedSet(selected)
   const keys = snapshot?.keys ?? []
   const hidden = snapshot ? snapshot.total - keys.length : 0
 
   return (
-    <section className="panel keyspace">
-      <header className="panel-head">
-        <h2>키스페이스</h2>
-        <span className="hint">
-          {snapshot ? snapshot.total : 0}개 · 만료 대상 {snapshot ? snapshot.expiring : 0}개 · zset 클릭 시 구조 표시
-        </span>
-      </header>
-
-      {keys.length === 0 ? (
-        <p className="empty">
-          키 없음 · 예: <code>SET hello world EX 10</code>
+    <div className={selected === null ? 'keyspace' : 'keyspace split'}>
+      <div className="keyspace-list">
+        <p className="info-line">
+          db0:keys={snapshot?.total ?? 0},expires={snapshot?.expiring ?? 0}
+          <span className="gloss">ttl -1 무기한, 음수 지연 삭제 대기</span>
         </p>
-      ) : (
-        <table className="keys">
-          <tbody>
-            {keys.map((key) => {
-              const stale = key.ttl !== null && key.ttl <= 0
-              const selectable = key.type === 'zset'
-              const classes = [stale && 'stale', selectable && 'selectable', key.key === selectedKey && 'selected']
-              return (
-                <tr
-                  key={key.key}
-                  className={classes.filter(Boolean).join(' ') || undefined}
-                  onClick={selectable ? () => onSelect(key.key) : undefined}
-                >
-                  <td className="type">
-                    <span className={'type-' + key.type}>{key.type}</span>
-                    <span className="encoding">{key.encoding}</span>
-                  </td>
-                  <td className="key">{key.key}</td>
-                  <td className="size">{key.type === 'string' ? bytes(key.size) : key.size + '개'}</td>
-                  <td className="ttl">
-                    {key.ttl === null ? (
-                      <span className="forever">만료 없음</span>
-                    ) : stale ? (
-                      <span className="expired">만료됨 · 아직 안 지워짐</span>
-                    ) : (
-                      <span className={key.ttl < 5_000 ? 'soon' : undefined}>{millis(key.ttl)} 남음</span>
-                    )}
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-      )}
-
-      {hidden > 0 && <p className="hint footnote">목록 밖 {hidden}개 생략</p>}
-    </section>
+        {keys.length === 0 ? (
+          <p className="nil">(empty array)</p>
+        ) : (
+          <table className="grid-table">
+            <thead>
+              <tr>
+                <Column name="key" />
+                <Column name="type" />
+                <Column name="encoding" />
+                <Column name="size" num />
+                <Column name="ttl" num />
+              </tr>
+            </thead>
+            <tbody>
+              {keys.map((key) => {
+                const stale = key.ttl !== null && key.ttl <= 0
+                const zset = key.type === 'zset'
+                const classes = [zset && 'pickable', key.key === selected && 'on']
+                return (
+                  <tr
+                    key={key.key}
+                    className={classes.filter(Boolean).join(' ') || undefined}
+                    onClick={zset ? () => setSelected(key.key === selected ? null : key.key) : undefined}
+                  >
+                    <td className="key">{key.key}</td>
+                    <td>{key.type}</td>
+                    <td className="dim">{key.encoding}</td>
+                    <td className="num">{key.type === 'string' ? bytes(key.size) : key.size}</td>
+                    <td className={'num' + (stale ? ' stale' : key.ttl === null ? ' dim' : '')} title={stale ? 'expired, not yet removed' : undefined}>
+                      {key.ttl === null ? '-1' : millis(key.ttl)}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        )}
+        {hidden > 0 && <p className="dim more">+{hidden.toLocaleString()}</p>}
+      </div>
+      {selected !== null && <SortedSetView state={sortedSet} name={selected} onClose={() => setSelected(null)} />}
+    </div>
   )
 }

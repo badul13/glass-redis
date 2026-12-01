@@ -45,10 +45,10 @@ final class Display {
             case RespValue.Err error -> "-" + text(error.message().getBytes(StandardCharsets.ISO_8859_1));
             case RespValue.Int number -> ":" + number.value();
             case RespValue.BulkString bulk -> text(bulk.bytes());
-            case RespValue.Array array -> "(" + array.items().size() + "개)";
+            case RespValue.Array array -> "*" + array.items().size();
             case RespValue.Nil ignored -> "(nil)";
             case RespValue.NilArray ignored -> "(nil)";
-            case RespValue.NoReply ignored -> "(응답 없음)";
+            case RespValue.NoReply ignored -> "(no reply)";
         };
     }
 

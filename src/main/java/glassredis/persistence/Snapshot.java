@@ -308,7 +308,7 @@ public final class Snapshot {
         if (killed) {
             // SIGUSR1 - lastbgsave_status 그대로
             System.err.println("[glass-redis] 백그라운드 RDB 저장이 중단됐습니다 (신호 10)");
-            publishFailed(done.trigger(), true, "중단 - 기다리던 레플리카가 끊김");
+            publishFailed(done.trigger(), true, "aborted, no replica waiting");
         } else if (done.written().isCompletedExceptionally()) {
             lastBgsaveOk = false;
             String reason = done.written().handle((ok, e) -> e.getCause() == null
@@ -414,7 +414,7 @@ public final class Snapshot {
         if (config.saveParams().isEmpty()) {
             return null;
         }
-        return save(keyspace, "종료");
+        return save(keyspace, "shutdown");
     }
 
     /**

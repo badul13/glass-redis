@@ -18,8 +18,8 @@ export function duration(nanos: number): string {
 export function millis(value: number): string {
   const absolute = Math.abs(value)
   if (absolute < 1_000) return value + 'ms'
-  if (absolute < 60_000) return (value / 1_000).toFixed(1) + '초'
-  return (value / 60_000).toFixed(1) + '분'
+  if (absolute < 60_000) return (value / 1_000).toFixed(1) + 's'
+  return (value / 60_000).toFixed(1) + 'm'
 }
 
 export function bytes(value: number): string {

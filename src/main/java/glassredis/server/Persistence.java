@@ -177,7 +177,7 @@ final class Persistence implements ServerControl, Replicator.Children {
      */
     void cron() {
         if (!childActive() && aof.rewriteScheduled() && !aof.rewriteLimited()) {
-            aof.rewriteInBackground(keyspace, "예약된 BGREWRITEAOF");
+            aof.rewriteInBackground(keyspace, "scheduled");
         }
         if (childActive()) {
             aof.checkRewriteDone();
@@ -203,7 +203,7 @@ final class Persistence implements ServerControl, Replicator.Children {
     /** serverCron 끝 - 예약된 BGSAVE 시작 */
     void scheduledBgsave() {
         if (!childActive() && snapshot != null && snapshot.scheduledBgsaveDue()) {
-            snapshot.saveInBackground(keyspace, "예약된 BGSAVE");
+            snapshot.saveInBackground(keyspace, "scheduled");
         }
     }
 
@@ -236,7 +236,7 @@ final class Persistence implements ServerControl, Replicator.Children {
         }
         if (snapshot != null && !snapshot.config().saveParams().isEmpty()) {
             log("Saving the final RDB snapshot before exiting.");
-            String failure = snapshot.save(keyspace, "종료");
+            String failure = snapshot.save(keyspace, "shutdown");
             if (failure != null) {
                 log("Error trying to save the DB, can't exit.");
                 return failure;

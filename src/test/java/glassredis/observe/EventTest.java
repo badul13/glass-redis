@@ -72,7 +72,7 @@ class EventTest {
         String wire = new String("ERR 뭔가 잘못됨".getBytes(StandardCharsets.UTF_8), StandardCharsets.ISO_8859_1);
         assertEquals("-ERR 뭔가 잘못됨", reply(new RespValue.Err(wire)));
         assertEquals("hello", reply(RespValue.BulkString.of("hello")));
-        assertEquals("(2개)", reply(RespValue.Array.of(RespValue.OK, RespValue.NIL)));
+        assertEquals("*2", reply(RespValue.Array.of(RespValue.OK, RespValue.NIL)));
     }
 
     @Test

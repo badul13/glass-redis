@@ -31,6 +31,9 @@ const MAX_AOF_EVENTS = 120
 /** RDB 저장 기록 - 최근 것만 */
 const MAX_RDB_SAVES = 8
 
+/** 시간축 트레이스 - 창 30초 기준 여유분 */
+const MAX_TRACE = 4000
+
 export type Status = 'connecting' | 'live' | 'offline'
 
 /** gap - 서버가 버린 자리 표시 줄 */
@@ -46,6 +49,8 @@ export interface RdbSave {
 export interface Dashboard {
   status: Status
   rows: Row[]
+  /** 시간축 트레이스용 - 모든 활동 이벤트 */
+  trace: ActivityEvent[]
   keyspace: KeyspaceSnapshot | null
   cycles: ExpiryCycleCompleted[]
   removals: KeyRemoved[]
@@ -65,6 +70,7 @@ export interface Dashboard {
 const EMPTY: Dashboard = {
   status: 'connecting',
   rows: [],
+  trace: [],
   keyspace: null,
   cycles: [],
   removals: [],
@@ -174,6 +180,7 @@ function reduce(state: Dashboard, action: Action): Dashboard {
       return {
         ...state,
         rows: rows.length !== state.rows.length ? tail(rows, MAX_ROWS) : state.rows,
+        trace: events.length > 0 ? tail([...state.trace, ...events], MAX_TRACE) : state.trace,
         cycles: cycles.length !== state.cycles.length ? tail(cycles, MAX_CYCLES) : state.cycles,
         removals: removalsChanged ? tail(removals, MAX_REMOVALS) : state.removals,
         removalCounts: removalsChanged ? counts : state.removalCounts,

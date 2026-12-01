@@ -22,31 +22,29 @@ interface Step {
  * 스킵 리스트 0번 칸 = 머리 노드
  * 노드 hover 시 순위 계산 경로 강조
  */
-export function SortedSetView({ state, onClose }: { state: SortedSetState | null; onClose: () => void }) {
+export function SortedSetView({ state, name, onClose }: { state: SortedSetState | null; name: string; onClose: () => void }) {
   const [hovered, setHovered] = useState<number | null>(null)
   const snapshot = state?.snapshot
 
   return (
-    <section className="panel zset-panel">
-      <header className="panel-head">
-        <h2>
-          Sorted Set 내부 구조{snapshot && <span className="zset-key"> · {snapshot.key}</span>}
-        </h2>
-        <span className="hint">{snapshot ? summary(snapshot) : '불러오는 중'}</span>
-        <button type="button" className="close" onClick={onClose}>
-          닫기
+    <section className="zset">
+      <header className="zset-head">
+        <h3># {name}</h3>
+        <span className="dim">{snapshot ? summary(snapshot) : ''}</span>
+        <button type="button" onClick={onClose}>
+          close
         </button>
       </header>
 
-      {snapshot?.status === 'missing' && <p className="empty">키 없음 · 삭제 또는 만료</p>}
-      {snapshot?.status === 'wrongType' && <p className="empty">Sorted Set 아님</p>}
+      {snapshot?.status === 'missing' && <p className="nil">(nil)</p>}
+      {snapshot?.status === 'wrongType' && <p className="nil err">-WRONGTYPE</p>}
       {state && state.snapshot.encoding === 'listpack' && (
         <ListpackStrip snapshot={state.snapshot} changed={state.changed} />
       )}
       {state && state.snapshot.encoding === 'skiplist' && (
         <>
           <PathCaption snapshot={state.snapshot} target={hovered} />
-          <div className="skiplist-canvas">
+          <div className="zset-canvas">
             <Diagram snapshot={state.snapshot} changed={state.changed} hovered={hovered} onHover={setHovered} />
           </div>
         </>
@@ -64,11 +62,11 @@ function summary(snapshot: SortedSetSnapshot): string {
     return ''
   }
   const shown = snapshot.nodes.length
-  const truncated = shown < snapshot.length ? ' · 앞 ' + shown + '개만 표시' : ''
+  const truncated = shown < snapshot.length ? '  showing ' + shown : ''
   if (snapshot.encoding === 'listpack') {
-    return 'listpack · 멤버 ' + snapshot.length + '개 · ' + snapshot.bytes + '바이트' + truncated
+    return 'encoding listpack  zcard ' + snapshot.length + '/' + MAX_LISTPACK_ENTRIES + '  ' + snapshot.bytes + 'B' + truncated
   }
-  return 'skiplist · 멤버 ' + snapshot.length + '개 · ' + snapshot.level + '층' + truncated
+  return 'encoding skiplist  zcard ' + snapshot.length + '  level ' + snapshot.level + truncated
 }
 
 /** 한도 초과 시 skiplist 전환 - 되돌림 없음 */
@@ -76,18 +74,13 @@ function ListpackStrip({ snapshot, changed }: { snapshot: SortedSetSnapshot; cha
   const shown = snapshot.nodes.length
   return (
     <>
-      <p className="skiplist-caption">
-        [멤버, 점수] 쌍을 점수순으로 이어 붙인 바이트 배열 한 줄 · 순위·점수 찾기 모두 처음부터 훑기
-        <span className="dim">
-          {' '}· 멤버 {MAX_LISTPACK_ENTRIES + 1}개째 또는 {MAX_LISTPACK_VALUE}바이트 초과 멤버부터 skiplist
-          ({snapshot.length}/{MAX_LISTPACK_ENTRIES})
-        </span>
+      <p className="caption dim">
+        zset-max-listpack-entries {MAX_LISTPACK_ENTRIES}  zset-max-listpack-value {MAX_LISTPACK_VALUE}
       </p>
-      <div className="skiplist-canvas">
+      <div className="zset-canvas">
         <div className="listpack-strip">
-          <span className="lp-cell lp-header" title="총 바이트 수 4B + 원소 수 2B">
-            헤더 6B
-          </span>
+          <span className="lp-cell lp-header">tot-bytes 4B</span>
+          <span className="lp-cell lp-header">num-elements 2B</span>
           {snapshot.nodes.map((node) => (
             <span
               key={node.member + '@' + String(node.score)}
@@ -100,9 +93,7 @@ function ListpackStrip({ snapshot, changed }: { snapshot: SortedSetSnapshot; cha
             </span>
           ))}
           {shown < snapshot.length && <span className="lp-cell lp-more">…</span>}
-          <span className="lp-cell lp-end" title="끝 표시 0xFF">
-            FF
-          </span>
+          <span className="lp-cell lp-end">0xFF</span>
         </div>
       </div>
     </>
@@ -110,15 +101,15 @@ function ListpackStrip({ snapshot, changed }: { snapshot: SortedSetSnapshot; cha
 }
 function PathCaption({ snapshot, target }: { snapshot: SortedSetSnapshot; target: number | null }) {
   if (target === null) {
-    return <p className="skiplist-caption">노드 위에 커서 · ZRANK 가 걷는 길 표시</p>
+    return <p className="caption dim">ZRANK</p>
   }
   const steps = pathTo(snapshot, target)
   return (
-    <p className="skiplist-caption">
-      <b>{snapshot.nodes[target - 1].member}</b> · span {steps.map((step) => step.span).join(' + ')} = {target}번째
-      → ZRANK {target - 1}
+    <p className="caption">
+      ZRANK {snapshot.key} <b>{snapshot.nodes[target - 1].member}</b> = {steps.map((step) => step.span).join('+')} − 1 ={' '}
+      <b>{target - 1}</b>
       <span className="dim">
-        {' '}· {steps.length}걸음 (1층만 따라가면 {target}걸음)
+        {'  '}hops {steps.length} / {target}
       </span>
     </p>
   )
@@ -236,7 +227,7 @@ function Diagram({
       )}
       {Array.from({ length: level }, (_, floor) => (
         <text key={'n' + floor} x={x(nilColumn)} y={y(floor) + 13} className="nil-label">
-          nil
+          NULL
         </text>
       ))}
     </svg>

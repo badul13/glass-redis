@@ -712,7 +712,7 @@ public final class AppendOnlyLog implements AutoCloseable {
             long base = rewriteBaseSize > 0 ? rewriteBaseSize : 1;
             long growth = currentSize * 100 / base - 100;
             if (growth >= config.rewritePercentage() && !rewriteLimited()) {
-                rewriteInBackground(keyspace, "자동 (" + growth + "% 증가)");
+                rewriteInBackground(keyspace, "auto, " + growth + "% growth");
             }
         }
     }

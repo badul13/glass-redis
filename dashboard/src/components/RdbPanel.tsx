@@ -1,73 +1,77 @@
-import { useEffect, useRef } from 'react'
-import type { Dashboard, RdbSave } from '../useEventStream'
+import type { RdbSave } from '../useEventStream'
+import type { Dashboard } from '../useEventStream'
 import { bytes, clockTime, duration, millis } from '../format'
 import type { RdbSnapshot, SaveRule } from '../types'
+import { Fields } from './Fields'
 
 /**
  * save 규칙 판정·저장 기록·MISCONF
- * 규칙 막대 - serverCron 판정 그대로: 지난 초 > seconds 이고 dirty >= changes
- * 저장 막대 - 명령 대기(직렬화) · 쓰기 · 완료 확인까지
+ * - 규칙 막대: serverCron 판정 그대로, 지난 초 > seconds 이고 dirty >= changes
+ * - 저장 막대: 명령 정지(직렬화) · 쓰기 · serverCron 이 끝을 알아채기까지
  */
 export function RdbPanel({ rdb, rdbSaves }: Pick<Dashboard, 'rdb' | 'rdbSaves'>) {
   if (rdb === null) {
-    return null
+    return <p className="nil">(nil)</p>
   }
 
   return (
-    <section className="panel rdb">
-      <header className="panel-head">
-        <h2>RDB</h2>
-        <span className="hint">
-          {rdb.file} · {rdb.fileBytes < 0 ? '파일 없음' : bytes(rdb.fileBytes)} · 저장 {rdb.saves}회
-        </span>
-      </header>
-
-      {rdb.deniesWrites && (
-        <div className="rdb-misconf">
-          <b>MISCONF</b> 마지막 BGSAVE 실패 · 쓰기 명령 거부 중 (stop-writes-on-bgsave-error) · 다음 저장 성공 시 해제
-        </div>
-      )}
-
-      <Rules rdb={rdb} />
-      <Saves saves={rdbSaves} saving={rdb.saving} />
-
-      <footer className="rdb-foot">
-        <LoadSummary rdb={rdb} />
-      </footer>
-    </section>
-  )
-}
-
-/** 저장이 미뤄지는 이유 - 판정 순서는 Persistence.cron */
-function holdReason(rdb: RdbSnapshot): string | null {
-  if (rdb.saving) return '저장 중 · 끝난 뒤 다시 판정'
-  if (rdb.otherChild) return 'AOF 재작성 중 · 백그라운드 작업은 한 번에 하나'
-  if (rdb.retryIn > 0) return '실패 직후 · 재시도 ' + rdb.retryIn + '초 뒤'
-  return null
-}
-
-function Rules({ rdb }: { rdb: RdbSnapshot }) {
-  if (rdb.rules.length === 0) {
-    return (
-      <p className="empty">
-        save 규칙 없음 · 자동 저장·종료 시 저장 꺼짐 · <code>SAVE</code>·<code>BGSAVE</code> 만
-      </p>
-    )
-  }
-  const hold = holdReason(rdb)
-  return (
-    <div className="rdb-rules" title="serverCron 이 100ms마다 위에서부터 확인 · 두 막대가 다 차면 BGSAVE">
-      <div className="rdb-summary">
-        마지막 저장 뒤 <b>{rdb.sinceSave.toLocaleString()}초</b> · 변경 <b>{rdb.dirty.toLocaleString()}</b>번
-        {rdb.saving && rdb.dirty > rdb.savingDirty && (
-          <span className="pending"> · 저장 중 들어온 변경 {(rdb.dirty - rdb.savingDirty).toLocaleString()}</span>
-        )}
-        {rdb.scheduled && <span className="pending"> · 예약된 BGSAVE</span>}
-        {hold && <span className="hold"> · {hold}</span>}
+    <div className="columns">
+      <div>
+        <Fields
+          title="Persistence"
+          fields={[
+            ['rdb_changes_since_last_save', rdb.dirty.toLocaleString()],
+            ['rdb_bgsave_in_progress', rdb.saving ? '1' : '0', rdb.saving ? 'warn' : undefined],
+            ['rdb_last_save_time', rdb.lastSave > 0 ? clockTime(rdb.lastSave * 1000).slice(0, 8) + '  (' + millis(rdb.sinceSave * 1000) + ' ago)' : '0'],
+            ['rdb_last_bgsave_status', rdb.lastBgsaveOk ? 'ok' : 'err', rdb.lastBgsaveOk ? undefined : 'err'],
+            ['rdb_saves', rdb.saves.toLocaleString()],
+            rdb.saving && rdb.dirty > rdb.savingDirty && ['changes_during_save', (rdb.dirty - rdb.savingDirty).toLocaleString(), 'dim'],
+            rdb.scheduled && ['bgsave_scheduled', '1', 'warn'],
+            rdb.retryIn > 0 && ['retry_in', rdb.retryIn + 's', 'warn'],
+            rdb.otherChild && ['aof_rewrite_in_progress', '1', 'warn'],
+          ]}
+        />
+        <Fields
+          title="Config"
+          fields={[
+            ['dbfilename', rdb.file],
+            ['size', rdb.fileBytes < 0 ? '—' : bytes(rdb.fileBytes)],
+            ['save', rdb.rules.length === 0 ? '""' : rdb.rules.map((rule) => rule.seconds + ' ' + rule.changes).join(' ')],
+          ]}
+        />
+        <Fields title="Loading" fields={load(rdb)} />
       </div>
-      {rdb.rules.map((rule) => (
-        <RuleRow key={rule.seconds + ':' + rule.changes} rule={rule} rdb={rdb} />
-      ))}
+
+      <div>
+        {rdb.deniesWrites && (
+          <p className="misconf">
+            -MISCONF Redis is configured to save RDB snapshots, but it's currently unable to persist to disk.
+          </p>
+        )}
+        <h3># save rules</h3>
+        {rdb.rules.length === 0 ? (
+          <p className="nil">(empty)</p>
+        ) : (
+          <table className="grid-table rules">
+            <thead>
+              <tr>
+                <th>save</th>
+                <th>seconds</th>
+                <th>changes</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {rdb.rules.map((rule) => (
+                <RuleRow key={rule.seconds + ':' + rule.changes} rule={rule} rdb={rdb} />
+              ))}
+            </tbody>
+          </table>
+        )}
+
+        <h3># saves</h3>
+        <Saves saves={rdbSaves} saving={rdb.saving} />
+      </div>
     </div>
   )
 }
@@ -76,25 +80,27 @@ function RuleRow({ rule, rdb }: { rule: SaveRule; rdb: RdbSnapshot }) {
   const timeMet = rdb.sinceSave > rule.seconds
   const changesMet = rdb.dirty >= rule.changes
   const fired = rdb.saving && rdb.savingTrigger === 'save ' + rule.seconds + ' ' + rule.changes
-  const timeShare = Math.min(1, rdb.sinceSave / rule.seconds)
   // changes 0 - 시간만 보는 규칙
   const changeShare = rule.changes === 0 ? 1 : Math.min(1, rdb.dirty / rule.changes)
-  const state = fired ? 'fired' : timeMet && changesMet ? 'met' : ''
   return (
-    <div className={'rdb-rule ' + state}>
-      <span className="name">
-        save {rule.seconds} {rule.changes}
-      </span>
-      <Meter share={timeShare} met={timeMet} label={rdb.sinceSave.toLocaleString() + ' / ' + rule.seconds.toLocaleString() + '초'} />
-      <Meter share={changeShare} met={changesMet} label={rdb.dirty.toLocaleString() + ' / ' + rule.changes.toLocaleString() + '번'} />
-      <span className="rule-state">{fired ? '이 규칙으로 저장 중' : timeMet && changesMet ? '충족' : timeMet ? '변경 대기' : changesMet ? '시간 대기' : ''}</span>
-    </div>
+    <tr className={fired ? 'on' : undefined}>
+      <td>
+        {rule.seconds} {rule.changes}
+      </td>
+      <td>
+        <Meter share={Math.min(1, rdb.sinceSave / rule.seconds)} met={timeMet} label={rdb.sinceSave.toLocaleString() + '/' + rule.seconds.toLocaleString()} />
+      </td>
+      <td>
+        <Meter share={changeShare} met={changesMet} label={rdb.dirty.toLocaleString() + '/' + rule.changes.toLocaleString()} />
+      </td>
+      <td className="dim">{fired ? 'BGSAVE' : ''}</td>
+    </tr>
   )
 }
 
 function Meter({ share, met, label }: { share: number; met: boolean; label: string }) {
   return (
-    <span className={'rdb-meter' + (met ? ' met' : '')}>
+    <span className={'meter' + (met ? ' met' : '')}>
       <span className="track">
         <i style={{ width: share * 100 + '%' }} />
       </span>
@@ -103,31 +109,28 @@ function Meter({ share, met, label }: { share: number; met: boolean; label: stri
   )
 }
 
-/** 최근 저장 - 막대 길이는 목록 안 최장 저장 기준, 새 기록 따라 자동 스크롤 */
+/** 최근 저장 - 막대 길이는 목록 안 최장 저장 기준 */
 function Saves({ saves, saving }: { saves: RdbSave[]; saving: boolean }) {
-  const listRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const list = listRef.current
-    if (list) {
-      list.scrollTop = list.scrollHeight
-    }
-  }, [saves])
-
   if (saves.length === 0) {
-    return <div className="rdb-saves"><span className="empty inline">저장 기록 없음 · SAVE·BGSAVE 또는 규칙 충족 대기</span></div>
+    return <p className="nil">(empty)</p>
   }
   const longest = Math.max(1, ...saves.map(totalNanos))
   return (
-    <div className="rdb-saves" ref={listRef} title="주황: 실행 스레드가 명령을 못 받는 구간 · 파랑: 백그라운드 쓰기 · 회색: serverCron 이 끝을 알아채기까지">
-      {saves.map((save, index) => (
-        <SaveRow
-          key={save.started.seq}
-          save={save}
-          longest={longest}
-          running={saving && index === saves.length - 1 && !save.finished && !save.failed}
-        />
-      ))}
-    </div>
+    <>
+      <table className="grid-table saves">
+        <tbody>
+          {saves
+            .slice()
+            .reverse()
+            .map((save, index) => (
+              <SaveRow key={save.started.seq} save={save} longest={longest} running={saving && index === 0 && !save.finished && !save.failed} />
+            ))}
+        </tbody>
+      </table>
+      <p className="legend dim">
+        <span className="swatch stall" />stall <span className="swatch bg" />write <span className="swatch notice" />serverCron
+      </p>
+    </>
   )
 }
 
@@ -142,51 +145,48 @@ function SaveRow({ save, longest, running }: { save: RdbSave; longest: number; r
   const write = finished ? finished.writeNanos : 0
   const notice = finished ? Math.max(0, total - serialize - write) : 0
   const scale = (nanos: number) => (nanos / longest) * 100 + '%'
-  // SAVE - 쓰기까지 실행 스레드에서, 전부 명령 대기
-  const writeKind = started.background ? 'write' : 'block'
+  // SAVE - 쓰기까지 실행 스레드에서, 전부 정지 구간
+  const stall = started.background ? serialize : serialize + write
 
   return (
-    <div className={'rdb-save' + (failed ? ' failed' : '') + (running ? ' running' : '')}>
-      <div className="line">
-        <span className="time">{clockTime(started.at)}</span>
-        <span className="trigger">{started.trigger}</span>
+    <tr className={failed ? 'err' : undefined}>
+      <td className="dim">{clockTime(started.at)}</td>
+      <td>{started.background ? 'BGSAVE' : 'SAVE'}</td>
+      <td className="dim">{started.trigger}</td>
+      <td className="save-bar">
         <span className="track">
-          <i className="block" style={{ width: scale(serialize) }} />
-          {finished && <i className={writeKind} style={{ width: scale(write) }} />}
+          <i className="stall" style={{ width: scale(serialize) }} />
+          {finished && <i className={started.background ? 'bg' : 'stall'} style={{ width: scale(write) }} />}
           {finished && notice > 0 && <i className="notice" style={{ width: scale(notice) }} />}
         </span>
-        <span className="total">{finished ? duration(total) : failed ? '실패' : '쓰는 중'}</span>
-      </div>
-      <div className="detail" title={failed?.reason}>
-        키 {started.keys.toLocaleString()} · {bytes(started.bytes)} · 명령 대기{' '}
-        {duration(started.background ? serialize : serialize + write)}
-        {finished && started.background && ' · 쓰기 ' + duration(write)}
-        {finished && ' · 변경 ' + finished.saved.toLocaleString() + ' 반영'}
-        {finished && finished.remaining > 0 && (
-          <span className="pending"> · 저장 중 변경 {finished.remaining.toLocaleString()} 다음 저장으로</span>
-        )}
-        {failed && <span className="error"> · {failed.reason}</span>}
-      </div>
-    </div>
+      </td>
+      <td className="num warn-text">{duration(stall)}</td>
+      <td className="num">{finished ? duration(total) : failed ? 'err' : running ? '…' : ''}</td>
+      <td className="num dim">{started.keys.toLocaleString()} keys</td>
+      <td className="num dim" title={failed?.reason}>
+        {failed ? failed.reason : bytes(started.bytes)}
+      </td>
+    </tr>
   )
 }
 
-function LoadSummary({ rdb }: { rdb: RdbSnapshot }) {
+function load(rdb: RdbSnapshot): [string, string][] {
   switch (rdb.loadStatus) {
-    case 'OK':
-      return (
-        <span>
-          기동 시 {rdb.file} 에서 키 <b>{rdb.loadedKeys.toLocaleString()}</b>개 복구
-          {rdb.loadedExpired > 0 && ' · 지난 만료 ' + rdb.loadedExpired.toLocaleString() + '개 버림'}
-          {' · '}
-          {bytes(rdb.loadBytes)} · {millis(rdb.loadMillis)}
-        </span>
-      )
+    case 'OK': {
+      const fields: [string, string][] = [
+        ['loading', 'ok'],
+        ['loaded_keys', rdb.loadedKeys.toLocaleString()],
+        ['loading_time', millis(rdb.loadMillis)],
+        ['loaded_bytes', bytes(rdb.loadBytes)],
+      ]
+      if (rdb.loadedExpired > 0) fields.push(['expired_on_load', rdb.loadedExpired.toLocaleString()])
+      return fields
+    }
     case 'AOF':
-      return <span>기동 시 AOF 로 복구 · AOF 가 켜져 있으면 RDB 안 읽음</span>
+      return [['loading', 'aof']]
     case 'FAILED':
-      return <span className="error">기동 시 RDB 복구 실패</span>
+      return [['loading', 'failed']]
     default:
-      return <span>기동 시 {rdb.file} 없음 · 빈 데이터로 시작</span>
+      return [['loading', 'no file']]
   }
 }

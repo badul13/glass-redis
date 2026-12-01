@@ -75,7 +75,7 @@ export interface AofFsynced extends Stamped {
 
 export interface AofRewriteStarted extends Stamped {
   type: 'aofRewriteStarted'
-  /** BGREWRITEAOF 또는 자동 (증가율) */
+  /** BGREWRITEAOF, scheduled, 자동("auto, 120% growth") */
   trigger: string
   keys: number
   sizeBefore: number
@@ -105,7 +105,7 @@ export type AofEvent = AofWritten | AofFsynced | AofRewriteStarted | AofRewriteF
 /** 직렬화까지 끝난 시점 */
 export interface RdbSaveStarted extends Stamped {
   type: 'rdbSaveStarted'
-  /** SAVE, BGSAVE, 예약된 BGSAVE, save 규칙("save 60 10000"), 종료 */
+  /** SAVE, BGSAVE, scheduled, save 규칙("save 60 10000"), shutdown */
   trigger: string
   /** false - SAVE 처럼 디스크 확정까지 실행 스레드에서 */
   background: boolean
