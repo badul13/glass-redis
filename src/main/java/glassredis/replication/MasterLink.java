@@ -40,7 +40,7 @@ final class MasterLink {
     record Received(List<byte[]> argv, long consumed) {
     }
 
-    private final Replicator owner;
+    private final ReplicaSide owner;
     private final String host;
     private final int port;
     private final Consumer<Runnable> executor;
@@ -59,7 +59,7 @@ final class MasterLink {
     /** 받는 중인 임시 파일 - 취소 시 삭제 */
     private volatile Path tempFile;
 
-    MasterLink(Replicator owner, String host, int port, Consumer<Runnable> executor, LongSupplier clock, Path dir,
+    MasterLink(ReplicaSide owner, String host, int port, Consumer<Runnable> executor, LongSupplier clock, Path dir,
                long timeoutSeconds) {
         this.owner = owner;
         this.host = host;
