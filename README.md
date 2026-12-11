@@ -88,12 +88,12 @@ docker run -p 6380:6380 -p 8080:8080 -v glass-data:/data glass-redis --appendonl
 
 | | Redis 7.2.4 | glass-redis |
 |---|---:|---:|
-| `SET` | 9.7만 | 5.3만 |
-| `GET` | 9.1만 | 5.3만 |
-| `SET` 파이프라인 16 | 95.8만 | 58.1만 |
-| `GET` 파이프라인 16 | 93.8만 | 59.8만 |
-| `SET` 파이프라인 16, AOF everysec | 61.9만 | 39.0만 |
-| `BGSAVE` 동안 명령이 멈추는 시간 (키 26만 개) | 1ms | 46ms |
+| `SET` | 9.7만 | 9.4만 |
+| `GET` | 9.0만 | 9.1만 |
+| `SET` 파이프라인 16 | 109.1만 | 106.8만 |
+| `GET` 파이프라인 16 | 114.5만 | 115.4만 |
+| `SET` 파이프라인 16, AOF everysec | 71.3만 | 70.3만 |
+| `BGSAVE` 동안 명령이 멈추는 시간 (키 26만 개) | 1ms | 75ms |
 
 - 서버·벤치마크 모두 Docker 컨테이너, 각각 `--cpus 2` (i5-1240P, Docker Desktop WSL2)
 - `redis-benchmark -t set,get -n 300000 -c 50 [-P 16]`, 대시보드 X, 예열 1회 제외 (JVM 은 JIT 전 첫 회차가 절반 수준)
