@@ -196,6 +196,38 @@ class SortedSetCommandsTest {
     }
 
     @Test
+    @DisplayName("BYLEX - 멤버 사전순 구간, 포함 [ 제외 ( 끝 없음 - +, 두 인코딩 같은 결과")
+    void byLex() {
+        for (String longMember : new String[] {"f", "f".repeat(65)}) {
+            run("DEL", "lex");
+            run("ZADD", "lex", "0", "a", "0", "b", "0", "c", "0", "d", "0", "e", "0", longMember);
+            assertEquals(array("a", "b", "c", "d", "e", longMember), run("ZRANGE", "lex", "-", "+", "BYLEX"));
+            assertEquals(array("b", "c"), run("ZRANGE", "lex", "[b", "(d", "BYLEX"));
+            assertEquals(array("d", "c"), run("ZRANGE", "lex", "[d", "(b", "BYLEX", "REV"));
+            assertEquals(array("c", "d"), run("ZRANGE", "lex", "(a", "+", "BYLEX", "LIMIT", "1", "2"));
+            assertEquals(array("e", "d"), run("ZRANGE", "lex", "(f", "-", "BYLEX", "REV", "LIMIT", "0", "2"));
+            assertEquals(array("e", longMember), run("ZRANGE", "lex", "-", "+", "BYLEX", "LIMIT", "4", "-1"));
+            for (String[] empty : new String[][] {{"+", "-"}, {"-", "-"}, {"+", "+"}, {"[d", "[b"}, {"(b", "[b"}, {"[x", "+"}}) {
+                assertEquals(RespValue.EMPTY_ARRAY, run("ZRANGE", "lex", empty[0], empty[1], "BYLEX"));
+            }
+            assertEquals(RespValue.EMPTY_ARRAY, run("ZRANGE", "lex", "-", "+", "BYLEX", "LIMIT", "-1", "2"));
+        }
+        assertEquals(RespValue.EMPTY_ARRAY, run("ZRANGE", "missing", "-", "+", "BYLEX"));
+    }
+
+    @Test
+    @DisplayName("BYLEX 에러 - 접두 없는 값, WITHSCORES, 다른 방식과 같이")
+    void byLexErrors() {
+        assertEquals(error("ERR min or max not valid string range item"), run("ZRANGE", "board", "a", "[b", "BYLEX"));
+        assertEquals(error("ERR min or max not valid string range item"), run("ZRANGE", "board", "", "+", "BYLEX"));
+        assertEquals(error("ERR min or max not valid string range item"), run("ZRANGE", "board", "-", "+x", "BYLEX"));
+        assertEquals(error("ERR syntax error, WITHSCORES not supported in combination with BYLEX"),
+                run("ZRANGE", "board", "x", "y", "BYLEX", "WITHSCORES"));
+        assertEquals(error("ERR syntax error"), run("ZRANGE", "board", "-", "+", "BYLEX", "BYSCORE"));
+        assertEquals(error("ERR syntax error"), run("ZREVRANGE", "board", "-", "+", "BYLEX"));
+    }
+
+    @Test
     @DisplayName("BYSCORE·REV 두 번 지정, 이름에 이미 정해진 방식 재지정 시 syntax error")
     void repeatedModeOptions() {
         assertEquals(error("ERR syntax error"), run("ZRANGE", "board", "0", "-1", "BYSCORE", "BYSCORE"));

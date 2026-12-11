@@ -82,6 +82,14 @@ public final class Errors {
         return new RespValue.Err("ERR min or max is not a float");
     }
 
+    public static RespValue.Err minOrMaxNotAStringRange() {
+        return new RespValue.Err("ERR min or max not valid string range item");
+    }
+
+    public static RespValue.Err withScoresNotWithByLex() {
+        return new RespValue.Err("ERR syntax error, WITHSCORES not supported in combination with BYLEX");
+    }
+
     public static RespValue.Err scoreIsNaN() {
         return new RespValue.Err("ERR resulting score is not a number (NaN)");
     }

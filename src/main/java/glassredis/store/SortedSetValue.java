@@ -6,6 +6,7 @@ import glassredis.store.encoding.Listpack;
 import glassredis.store.encoding.LongStrings;
 
 import java.util.Arrays;
+import java.util.function.Consumer;
 
 /**
  * Sorted Set - t_zset.c
@@ -345,6 +346,42 @@ public final class SortedSetValue implements Value {
         }
     }
 
+    /**
+     * 사전순 구간의 멤버 - genericZrangebylexCommand
+     * 점수가 모두 같아야 의미 있음 - 섞여 있으면 순회 순서대로 보다가 구간을 벗어나는 순간 중단 (Redis 와 동일)
+     *
+     * @param offset 건너뛸 수 - 음수면 빈 결과
+     * @param limit  받을 수 - 음수면 무제한
+     */
+    public void forEachInLexRange(LexRange range, long offset, long limit, boolean reverse, Consumer<byte[]> visitor) {
+        if (listpack != null) {
+            int p = reverse ? lastInLexRange(range) : firstInLexRange(range);
+            for (long skip = offset; p != -1 && skip != 0; skip--) {
+                p = reverse ? prevMember(p) : listpack.next(listpack.next(p));
+            }
+            for (long left = limit; p != -1 && left != 0; left--) {
+                byte[] member = listpack.get(p);
+                if (reverse ? !range.aboveMin(member) : !range.belowMax(member)) {
+                    return;
+                }
+                visitor.accept(member);
+                p = reverse ? prevMember(p) : listpack.next(listpack.next(p));
+            }
+            return;
+        }
+        SkipList.Node node = reverse ? order.lastInLexRange(range) : order.firstInLexRange(range);
+        for (long skip = offset; node != null && skip != 0; skip--) {
+            node = reverse ? node.previous() : node.next();
+        }
+        for (long left = limit; node != null && left != 0; left--) {
+            if (reverse ? !range.aboveMin(node.member()) : !range.belowMax(node.member())) {
+                return;
+            }
+            visitor.accept(node.member());
+            node = reverse ? node.previous() : node.next();
+        }
+    }
+
     public Listpack listpack() {
         return listpack;
     }
@@ -363,6 +400,41 @@ public final class SortedSetValue implements Value {
     private int findMember(byte[] member) {
         int first = listpack.first();
         return first == -1 ? -1 : listpack.find(first, member, 1);
+    }
+
+    /** 멤버 위치, 없으면 -1 - zzlFirstInLexRange */
+    private int firstInLexRange(LexRange range) {
+        if (!overlaps(range)) {
+            return -1;
+        }
+        for (int p = listpack.first(); p != -1; p = listpack.next(listpack.next(p))) {
+            byte[] member = listpack.get(p);
+            if (range.aboveMin(member)) {
+                return range.belowMax(member) ? p : -1;
+            }
+        }
+        return -1;
+    }
+
+    /** 멤버 위치, 없으면 -1 - zzlLastInLexRange */
+    private int lastInLexRange(LexRange range) {
+        if (!overlaps(range)) {
+            return -1;
+        }
+        for (int p = listpack.prev(listpack.last()); p != -1; p = prevMember(p)) {
+            byte[] member = listpack.get(p);
+            if (range.belowMax(member)) {
+                return range.aboveMin(member) ? p : -1;
+            }
+        }
+        return -1;
+    }
+
+    /** zzlIsInLexRange - 처음·마지막 멤버로 판단 */
+    private boolean overlaps(LexRange range) {
+        return !range.isEmpty()
+                && range.aboveMin(listpack.get(listpack.prev(listpack.last())))
+                && range.belowMax(listpack.get(listpack.first()));
     }
 
     /** 처음이면 -1 */

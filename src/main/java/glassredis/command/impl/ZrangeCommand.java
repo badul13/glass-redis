@@ -4,12 +4,14 @@ import glassredis.command.Command;
 import glassredis.command.Context;
 import glassredis.command.Errors;
 import glassredis.command.IndexRange;
+import glassredis.command.LexRanges;
 import glassredis.command.Lookup;
 import glassredis.command.Numbers;
 import glassredis.command.Options;
 import glassredis.command.ScoreRanges;
 import glassredis.resp.RespValue;
 import glassredis.store.Key;
+import glassredis.store.LexRange;
 import glassredis.store.ScoreRange;
 import glassredis.store.SortedSetValue;
 
@@ -18,44 +20,46 @@ import java.util.List;
 import java.util.OptionalLong;
 
 /**
- * ZRANGE key start stop [BYSCORE] [REV] [LIMIT offset count] [WITHSCORES]
+ * ZRANGE key start stop [BYSCORE|BYLEX] [REV] [LIMIT offset count] [WITHSCORES]
  * ZREVRANGE, ZRANGEBYSCORE, ZREVRANGEBYSCORE - REV/BYSCORE를 이름으로 고정한 같은 구현 (zrangeGenericCommand)
- * REV 점수 구간은 max min 순서
- * BYSCORE/REV 는 한 번만 - 두 번째나 이름으로 정해진 방식의 재지정은 syntax error
+ * REV 점수·사전순 구간은 max min 순서
+ * BYSCORE/BYLEX/REV 는 한 번만 - 두 번째나 이름으로 정해진 방식의 재지정은 syntax error
  * 순위 방식 LIMIT 거부 - count 가 -1 이 아닐 때만 (opt_limit != -1), offset 은 무관
- * BYLEX 미지원 - syntax error
  */
 public final class ZrangeCommand implements Command {
 
+    /** zrange_type - ZRANGE_RANK, ZRANGE_SCORE, ZRANGE_LEX */
+    private enum RangeType { RANK, SCORE, LEX }
+
     private final String name;
-    /** BYSCORE/REV 옵션은 ZRANGE 전용 - 나머지는 이름으로 방식 고정 */
+    /** BYSCORE/BYLEX/REV 옵션은 ZRANGE 전용 - 나머지는 이름으로 방식 고정 */
     private final boolean acceptsModeOptions;
-    /** 이름으로 정해진 점수 구간 방식 - ZRANGEBYSCORE 계열 */
-    private final boolean scoreRange;
+    /** 이름으로 정해진 방식 - 점수는 ZRANGEBYSCORE 계열, ZRANGE 는 옵션 없으면 순위 */
+    private final RangeType fixedType;
     /** 이름으로 정해진 역순 - ZREV* 계열 */
     private final boolean descending;
 
-    private ZrangeCommand(String name, boolean acceptsModeOptions, boolean scoreRange, boolean descending) {
+    private ZrangeCommand(String name, boolean acceptsModeOptions, RangeType fixedType, boolean descending) {
         this.name = name;
         this.acceptsModeOptions = acceptsModeOptions;
-        this.scoreRange = scoreRange;
+        this.fixedType = fixedType;
         this.descending = descending;
     }
 
     public static ZrangeCommand zrange() {
-        return new ZrangeCommand("ZRANGE", true, false, false);
+        return new ZrangeCommand("ZRANGE", true, RangeType.RANK, false);
     }
 
     public static ZrangeCommand zrevrange() {
-        return new ZrangeCommand("ZREVRANGE", false, false, true);
+        return new ZrangeCommand("ZREVRANGE", false, RangeType.RANK, true);
     }
 
     public static ZrangeCommand zrangeByScore() {
-        return new ZrangeCommand("ZRANGEBYSCORE", false, true, false);
+        return new ZrangeCommand("ZRANGEBYSCORE", false, RangeType.SCORE, false);
     }
 
     public static ZrangeCommand zrevrangeByScore() {
-        return new ZrangeCommand("ZREVRANGEBYSCORE", false, true, true);
+        return new ZrangeCommand("ZREVRANGEBYSCORE", false, RangeType.SCORE, true);
     }
 
     @Override
@@ -70,7 +74,7 @@ public final class ZrangeCommand implements Command {
 
     @Override
     public RespValue execute(Context ctx, List<byte[]> args) {
-        boolean byScore = scoreRange;
+        RangeType type = fixedType;
         boolean reverse = descending;
         boolean withScores = false;
         long offset = 0;
@@ -93,23 +97,36 @@ public final class ZrangeCommand implements Command {
                 i += 2;
             } else if (acceptsModeOptions && !reverse && Options.is(option, "REV")) {
                 reverse = true;
-            } else if (acceptsModeOptions && !byScore && Options.is(option, "BYSCORE")) {
-                byScore = true;
+            } else if (acceptsModeOptions && type == RangeType.RANK && Options.is(option, "BYLEX")) {
+                type = RangeType.LEX;
+            } else if (acceptsModeOptions && type == RangeType.RANK && Options.is(option, "BYSCORE")) {
+                type = RangeType.SCORE;
             } else {
                 return Errors.syntaxError();
             }
         }
-        if (count != -1 && !byScore) {
+        if (count != -1 && type == RangeType.RANK) {
             return Errors.limitNeedsByScore();
         }
+        if (withScores && type == RangeType.LEX) {
+            return Errors.withScoresNotWithByLex();
+        }
 
+        byte[] min = args.get(reverse ? 2 : 1);
+        byte[] max = args.get(reverse ? 1 : 2);
         ScoreRange scores = null;
+        LexRange lexes = null;
         OptionalLong start = OptionalLong.empty();
         OptionalLong stop = OptionalLong.empty();
-        if (byScore) {
-            scores = reverse ? ScoreRanges.parse(args.get(2), args.get(1)) : ScoreRanges.parse(args.get(1), args.get(2));
+        if (type == RangeType.SCORE) {
+            scores = ScoreRanges.parse(min, max);
             if (scores == null) {
                 return Errors.minOrMaxNotAFloat();
+            }
+        } else if (type == RangeType.LEX) {
+            lexes = LexRanges.parse(min, max);
+            if (lexes == null) {
+                return Errors.minOrMaxNotAStringRange();
             }
         } else {
             start = Numbers.parseLong(args.get(1));
@@ -125,10 +142,17 @@ public final class ZrangeCommand implements Command {
         }
         SortedSetValue zset = found.value();
 
-        // 두 방식 모두 순위 구간으로 변환 후 조회
+        List<RespValue> items = new ArrayList<>();
+        if (type == RangeType.LEX) {
+            zset.forEachInLexRange(lexes, offset, count, reverse,
+                    member -> items.add(new RespValue.BulkString(member)));
+            return new RespValue.Array(items);
+        }
+
+        // 순위·점수는 모두 순위 구간으로 변환 후 조회
         long from;
         long to;
-        if (byScore) {
+        if (type == RangeType.SCORE) {
             long size = zset.size();
             // 음수 offset 은 끝까지 건너뛰어 빈 결과, 크기 이상이면 즉시 빈 결과 (genericZrangebyscoreCommand)
             if (offset < 0 || offset >= size) {
@@ -159,7 +183,6 @@ public final class ZrangeCommand implements Command {
             to = ranks.end();
         }
 
-        List<RespValue> items = new ArrayList<>();
         boolean includeScores = withScores;
         zset.forEachInRankRange(from, to, reverse, (member, score) -> {
             items.add(new RespValue.BulkString(member));

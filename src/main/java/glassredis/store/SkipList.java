@@ -257,6 +257,35 @@ public final class SkipList {
         return x != header && range.aboveMin(x.score) ? x : null;
     }
 
+    /** 없으면 null - zslFirstInLexRange */
+    Node firstInLexRange(LexRange range) {
+        if (!overlaps(range)) {
+            return null;
+        }
+        Node x = header;
+        for (int i = level - 1; i >= 0; i--) {
+            while (x.forward[i] != null && !range.aboveMin(x.forward[i].member)) {
+                x = x.forward[i];
+            }
+        }
+        x = x.forward[0];
+        return x != null && range.belowMax(x.member) ? x : null;
+    }
+
+    /** 없으면 null - zslLastInLexRange */
+    Node lastInLexRange(LexRange range) {
+        if (!overlaps(range)) {
+            return null;
+        }
+        Node x = header;
+        for (int i = level - 1; i >= 0; i--) {
+            while (x.forward[i] != null && range.belowMax(x.forward[i].member)) {
+                x = x.forward[i];
+            }
+        }
+        return x != header && range.aboveMin(x.member) ? x : null;
+    }
+
     /** 가장 높은 노드의 층수 */
     public int level() {
         return level;
@@ -267,6 +296,13 @@ public final class SkipList {
             return false;
         }
         return range.aboveMin(tail.score) && range.belowMax(header.forward[0].score);
+    }
+
+    private boolean overlaps(LexRange range) {
+        if (range.isEmpty() || tail == null) {
+            return false;
+        }
+        return range.aboveMin(tail.member) && range.belowMax(header.forward[0].member);
     }
 
     private static boolean precedes(Node node, double score, byte[] member) {
