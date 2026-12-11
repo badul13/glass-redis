@@ -1,6 +1,6 @@
 package glassredis.resp;
 
-import glassredis.command.Numbers;
+import glassredis.store.encoding.LongStrings;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -9,7 +9,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.OptionalLong;
 
 /**
  * RESP 읽기 - 배열 형식(*2\r\n$4\r\nECHO...) + 인라인 형식(ECHO hello\r\n)
@@ -34,6 +33,9 @@ public final class RespReader {
     public static final int IO_BUFFER_SIZE = 16 * 1024;
 
     private final QueryBuffer in;
+
+    /** 읽는 중인 숫자 줄 - 명령마다 재사용, 길면 확장 */
+    private byte[] line = new byte[MAX_NUMBER_LINE];
 
     public RespReader(InputStream in) {
         this.in = new QueryBuffer(in);
@@ -99,29 +101,31 @@ public final class RespReader {
      * 개수 0 이하는 빈 명령, 벌크 데이터 뒤 2바이트도 확인 없이 건너뜀
      */
     private List<byte[]> readMultibulkCommand() throws IOException {
-        OptionalLong count = Numbers.parseLong(readUntilCr(1, "too big mbulk count string"));
-        if (count.isEmpty() || count.getAsLong() > Integer.MAX_VALUE) {
+        int countLength = readUntilCr(1, "too big mbulk count string");
+        // 정수 아님도 한도 초과와 같은 에러
+        long count = LongStrings.parse(line, 0, countLength, Long.MAX_VALUE);
+        if (count > Integer.MAX_VALUE) {
             throw new RespProtocolException("invalid multibulk length");
         }
-        if (count.getAsLong() <= 0) {
+        if (count <= 0) {
             return List.of();
         }
-        int arguments = (int) count.getAsLong();
+        int arguments = (int) count;
         // 개수만 믿고 크게 잡지 않음 - argv_len = min(multibulklen, 1024)
         List<byte[]> argv = new ArrayList<>(Math.min(arguments, 1024));
         for (int i = 0; i < arguments; i++) {
-            byte[] line = readUntilCr(0, "too big bulk count string");
+            int lineLength = readUntilCr(0, "too big bulk count string");
             // 빈 줄이면 Redis 가 보는 첫 바이트는 \r
-            int type = line.length == 0 ? '\r' : line[0] & 0xff;
+            int type = lineLength == 0 ? '\r' : line[0] & 0xff;
             if (type != '$') {
                 throw new RespProtocolException("expected '$', got '" + printable(type) + "'");
             }
-            OptionalLong length = Numbers.parseLong(Arrays.copyOfRange(line, 1, line.length));
+            long length = LongStrings.parse(line, 1, lineLength, Long.MAX_VALUE);
             // 할당 전 검사 - 헤더 한 줄로 OOM 유발 가능
-            if (length.isEmpty() || length.getAsLong() < 0 || length.getAsLong() > MAX_BULK_LENGTH) {
+            if (length < 0 || length > MAX_BULK_LENGTH) {
                 throw new RespProtocolException("invalid bulk length");
             }
-            byte[] data = readBulkData((int) length.getAsLong(), true);
+            byte[] data = readBulkData((int) length, true);
             skipOrEnd(2);
             argv.add(data);
         }
@@ -249,22 +253,26 @@ public final class RespReader {
     }
 
     /**
-     * \r 까지 읽고 뒤 1바이트(\n 자리) 건너뜀 - \r 없이 64KB 넘으면 tooBig 에러
+     * 숫자 줄 - \r 까지 line 에 모으고 뒤 1바이트(\n 자리) 건너뜀, \r 없이 64KB 넘으면 tooBig 에러
      * 0x00 뒤로는 \r 이 와도 줄 끝 아님 - strchr 가 0x00 에서 멈춤
      *
      * @param consumed 이 줄에서 이미 읽은 바이트 (* 같은 형식 바이트) - 한도 계산에 포함
+     * @return 줄 길이
      */
-    private byte[] readUntilCr(int consumed, String tooBig) throws IOException {
-        ByteArrayOutputStream line = new ByteArrayOutputStream(16);
+    private int readUntilCr(int consumed, String tooBig) throws IOException {
+        int length = 0;
         boolean sawNul = false;
         while (true) {
-            int b = nextLineByte(consumed + line.size(), tooBig);
+            int b = nextLineByte(consumed + length, tooBig);
             if (b == '\r' && !sawNul) {
                 skipOrEnd(1);
-                return line.toByteArray();
+                return length;
             }
             sawNul |= b == 0;
-            line.write(b);
+            if (length == line.length) {
+                line = Arrays.copyOf(line, length * 2);
+            }
+            line[length++] = (byte) b;
         }
     }
 
@@ -575,8 +583,7 @@ public final class RespReader {
                 return NEED_MORE;
             }
             next = cr + 2;
-            OptionalLong value = Numbers.parseLong(Arrays.copyOfRange(buf, Math.min(digits, cr), cr));
-            return value.isPresent() ? value.getAsLong() : MALFORMED;
+            return LongStrings.parse(buf, digits, cr, MALFORMED);
         }
 
         /** buf[from, count) 의 첫 target 위치, 없거나 0x00 이 먼저면 -1 (strchr) */

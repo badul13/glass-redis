@@ -31,6 +31,16 @@ class LongStringsTest {
     }
 
     @Test
+    @DisplayName("구간 해석 - 앞뒤 바이트 무시, 정수 아니면 넘긴 값")
+    void parsesRange() {
+        byte[] line = bytes("$-12\r\n");
+        assertEquals(-12, LongStrings.parse(line, 1, 4, 99));
+        assertEquals(99, LongStrings.parse(line, 0, 4, 99));
+        assertEquals(99, LongStrings.parse(line, 1, 1, 99));
+        assertEquals(0, LongStrings.parse(bytes("$0"), 1, 2, 99));
+    }
+
+    @Test
     @DisplayName("ll2string - 10진 ASCII")
     void formats() {
         assertArrayEquals(bytes("-9223372036854775808"), LongStrings.toBytes(Long.MIN_VALUE));

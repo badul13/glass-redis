@@ -56,6 +56,7 @@ import glassredis.command.impl.ZrankCommand;
 import glassredis.command.impl.ZremCommand;
 import glassredis.command.impl.ZscoreCommand;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
@@ -162,6 +163,11 @@ public final class CommandRegistry {
 
     public void register(Command command) {
         byName.put(command.name().toUpperCase(Locale.ROOT), command);
+    }
+
+    /** 받은 이름 바이트 그대로 - 없으면 null */
+    public Command find(byte[] name) {
+        return find(new String(name, StandardCharsets.US_ASCII));
     }
 
     /** 없으면 null */

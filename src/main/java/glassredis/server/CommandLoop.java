@@ -221,8 +221,7 @@ final class CommandLoop implements AutoCloseable {
 
         @Override
         public RespValue executeFromMaster(Client client, List<byte[]> argv) {
-            String name = new String(argv.get(0), StandardCharsets.US_ASCII);
-            Command command = registry.find(name);
+            Command command = registry.find(argv.get(0));
             if (command == null) {
                 return Errors.unknownCommand(argv.get(0), argv.subList(1, argv.size()));
             }

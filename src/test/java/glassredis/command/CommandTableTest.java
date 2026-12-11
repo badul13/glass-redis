@@ -3,11 +3,15 @@ package glassredis.command;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 /**
  * 명령 표 고정 - arity 와 write 플래그
@@ -100,6 +104,20 @@ class CommandTableTest {
 
     private static void expect(String name, int arity, int write) {
         REDIS.put(name, new int[] {arity, write});
+    }
+
+    @Test
+    @DisplayName("바이트 이름 조회 - 대소문자 무관, 이름 조회와 같은 구현, 없는 이름·비 ASCII 는 null")
+    void findsByBytes() {
+        CommandRegistry registry = CommandRegistry.withBuiltins();
+        for (String name : registry.names()) {
+            assertSame(registry.find(name), registry.find(name.getBytes(StandardCharsets.US_ASCII)));
+            assertSame(registry.find(name), registry.find(name.toLowerCase(Locale.ROOT).getBytes(StandardCharsets.US_ASCII)));
+        }
+        assertNull(registry.find("GE".getBytes(StandardCharsets.US_ASCII)));
+        assertNull(registry.find("GETT".getBytes(StandardCharsets.US_ASCII)));
+        assertNull(registry.find(new byte[0]));
+        assertNull(registry.find(new byte[] {'G', 'E', (byte) ('T' | 0x80)}));
     }
 
     @Test

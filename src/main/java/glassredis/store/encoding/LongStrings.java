@@ -11,6 +11,9 @@ public final class LongStrings {
     /** LONG_STR_SIZE - long 10진수 표기 최대 길이 + 1 */
     private static final int LONG_STR_SIZE = 21;
 
+    /** 10을 곱해도 안 넘치는 최솟값 */
+    private static final long MIN_BEFORE_MULTIPLY = Long.MIN_VALUE / 10;
+
     private LongStrings() {
     }
 
@@ -19,53 +22,56 @@ public final class LongStrings {
      * "007", "+1", "-0", " 1", "1 " 은 정수 아님, 범위 넘침도 null
      */
     public static Long parse(byte[] s) {
-        int len = s.length;
-        if (len == 0 || len >= LONG_STR_SIZE) {
-            return null;
+        long value = parse(s, 0, s.length, 0);
+        return value != 0 || isZero(s, 0, s.length) ? Long.valueOf(value) : null;
+    }
+
+    /**
+     * s[from, to) 의 정수 - 객체 생성 없음
+     *
+     * @param invalid 정수 아닐 때 반환값
+     */
+    public static long parse(byte[] s, int from, int to, long invalid) {
+        int len = to - from;
+        if (len <= 0 || len >= LONG_STR_SIZE) {
+            return invalid;
         }
-        if (len == 1 && s[0] == '0') {
-            return 0L;
+        if (isZero(s, from, to)) {
+            return 0;
         }
-        int i = 0;
+        int i = from;
         boolean negative = false;
-        if (s[0] == '-') {
+        if (s[i] == '-') {
             negative = true;
             i++;
-            if (i == len) {
-                return null;
+            if (i == to) {
+                return invalid;
             }
         }
         if (s[i] < '1' || s[i] > '9') {
-            return null;
+            return invalid;
         }
-        // 2^63까지 담기 위해 부호 없는 64비트로 누적
-        long v = s[i++] - '0';
-        while (i < len && s[i] >= '0' && s[i] <= '9') {
-            if (Long.compareUnsigned(v, Long.divideUnsigned(-1L, 10)) > 0) {
-                return null;
+        // 음수로 누적 - Long.MIN_VALUE 까지 담김
+        long v = -(s[i++] - '0');
+        while (i < to) {
+            int digit = s[i++] - '0';
+            if (digit < 0 || digit > 9 || v < MIN_BEFORE_MULTIPLY) {
+                return invalid;
             }
             v *= 10;
-            int digit = s[i] - '0';
-            if (Long.compareUnsigned(v, -1L - digit) > 0) {
-                return null;
+            if (v < Long.MIN_VALUE + digit) {
+                return invalid;
             }
-            v += digit;
-            i++;
-        }
-        if (i < len) {
-            return null;
+            v -= digit;
         }
         if (negative) {
-            // -(INT64_MIN+1)+1 = 2^63
-            if (Long.compareUnsigned(v, Long.MIN_VALUE) > 0) {
-                return null;
-            }
-            return -v;
+            return v;
         }
-        if (Long.compareUnsigned(v, Long.MAX_VALUE) > 0) {
-            return null;
-        }
-        return v;
+        return v == Long.MIN_VALUE ? invalid : -v;
+    }
+
+    private static boolean isZero(byte[] s, int from, int to) {
+        return to - from == 1 && s[from] == '0';
     }
 
     /** ll2string */

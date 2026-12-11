@@ -297,6 +297,25 @@ class RespReaderTest {
         assertArrayEquals(value, argv.get(1));
     }
 
+    @Test
+    @DisplayName("어느 바이트에서 나뉘어 도착해도 같은 명령·같은 소비량·같은 원본 기록")
+    void sameResultWhereverSplit() throws IOException {
+        String raw = "*2\r\n$4\r\nECHO\r\n$11\r\nhello\r\nabcd\r\n*1\r\n$4\r\nPING\r\n";
+        for (int split = 1; split < raw.length(); split++) {
+            byte[] bytes = raw.getBytes(StandardCharsets.UTF_8);
+            RespReader reader = new RespReader(new java.io.SequenceInputStream(
+                    new ByteArrayInputStream(bytes, 0, split),
+                    new ByteArrayInputStream(bytes, split, bytes.length - split)));
+            reader.record();
+            List<byte[]> echo = reader.readCommand();
+            assertEquals("ECHO", text(echo.get(0)), "나뉜 위치 " + split);
+            assertEquals("hello\r\nabcd", text(echo.get(1)), "나뉜 위치 " + split);
+            assertEquals("PING", text(reader.readCommand().get(0)), "나뉜 위치 " + split);
+            assertEquals(raw.length(), reader.consumed(), "나뉜 위치 " + split);
+            assertArrayEquals(bytes, reader.takeRecorded(), "나뉜 위치 " + split);
+        }
+    }
+
     private static RespReader reader(String raw) {
         InputStream in = new ByteArrayInputStream(raw.getBytes(StandardCharsets.UTF_8));
         return new RespReader(in);

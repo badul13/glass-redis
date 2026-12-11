@@ -14,11 +14,9 @@ import glassredis.resp.RespWriter;
 
 import java.io.IOException;
 import java.net.Socket;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.ExecutionException;
 import java.util.function.BooleanSupplier;
 
@@ -112,8 +110,7 @@ final class Connection implements Runnable {
                     }
                     continue;
                 }
-                String name = new String(argv.get(0), StandardCharsets.US_ASCII).toUpperCase(Locale.ROOT);
-                Command command = registry.find(name);
+                Command command = registry.find(argv.get(0));
                 batch.add(new CommandLoop.Request(command, argv));
                 // QUIT 뒤 명령은 실행 안 함 - CLIENT_CLOSE_AFTER_REPLY
                 if (command != null && command.closesConnection()) {

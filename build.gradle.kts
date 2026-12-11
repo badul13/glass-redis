@@ -21,11 +21,14 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
+// 가상 스레드가 epoll 에 소켓을 직접 등록 - 기본값(JDK 21)은 등록 전용 스레드 경유라 읽기마다 왕복
+val directRegister = "-Djdk.useDirectRegister=true"
+
 application {
     mainClass = "glassredis.Main"
 
-    // 윈도우 기본값 MS949면 UTF-8 터미널에서 한글 깨짐
-    applicationDefaultJvmArgs = listOf("-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8")
+    // 인코딩 - 윈도우 기본값 MS949면 UTF-8 터미널에서 한글 깨짐
+    applicationDefaultJvmArgs = listOf("-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", directRegister)
 }
 
 // 소스 인코딩 UTF-8 고정 - 플랫폼 기본값 MS949 영향 차단
@@ -35,6 +38,8 @@ tasks.withType<JavaCompile>().configureEach {
 
 tasks.test {
     useJUnitPlatform()
+    // 실제 서버와 같은 조건
+    jvmArgs(directRegister)
     testLogging {
         events("passed", "failed", "skipped")
     }
