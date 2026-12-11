@@ -6,13 +6,14 @@ import glassredis.command.CommandRegistry;
 import glassredis.command.Errors;
 import glassredis.observe.Event;
 import glassredis.observe.EventBus;
-import glassredis.replication.TcpOptions;
 import glassredis.resp.RespProtocolException;
 import glassredis.resp.RespReader;
 import glassredis.resp.RespValue;
 import glassredis.resp.RespWriter;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.SequenceInputStream;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -20,51 +21,51 @@ import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.function.BooleanSupplier;
 
-/** 커넥션 하나 - 가상 스레드 1개가 블로킹 읽기-실행-쓰기 반복 */
-final class Connection implements Runnable {
+/**
+ * 레플리카 연결 하나 - SYNC·PSYNC 를 받은 뒤의 커넥션
+ * 가상 스레드 1개가 블로킹 읽기-실행 반복, 레플리카가 되면 쓰기는 ReplicaWriter 담당
+ * 동기화가 거절되면 평범한 클라이언트로 계속 응답
+ */
+final class ReplicaConnection implements Runnable {
 
-    private final Socket socket;
+    private final Networking.HandOff from;
     private final CommandRegistry registry;
     private final CommandLoop commandLoop;
-    private final long id;
     private final EventBus events;
     /** 데이터 로딩 중 - 기동 복구 또는 레플리카 동기화 로드 */
     private final BooleanSupplier loading;
 
-    Connection(Socket socket, CommandRegistry registry, CommandLoop commandLoop, long id, EventBus events,
-               BooleanSupplier loading) {
+    ReplicaConnection(Networking.HandOff from, CommandRegistry registry, CommandLoop commandLoop, EventBus events,
+                      BooleanSupplier loading) {
         this.loading = loading;
-        this.socket = socket;
+        this.from = from;
         this.registry = registry;
         this.commandLoop = commandLoop;
-        this.id = id;
         this.events = events;
     }
 
     @Override
     public void run() {
-        String peer = String.valueOf(socket.getRemoteSocketAddress());
-        if (events.enabled()) {
-            events.publish(new Event.ClientConnected(id, peer));
-        }
-        Client client = new Client(id, socket, now());
-        try (Socket open = socket) {
-            // createClient - Nagle 끔(요청-응답에서 수십 ms 지연 유발) + tcp-keepalive 300
-            TcpOptions.apply(open);
-
-            RespReader reader = new RespReader(open.getInputStream());
+        Client client = from.client();
+        try (Socket open = client.socket()) {
+            RespReader reader = new RespReader(
+                    new SequenceInputStream(new ByteArrayInputStream(from.rest()), open.getInputStream()));
             RespWriter writer = new RespWriter(open.getOutputStream());
+            if (!(from.reply() instanceof RespValue.NoReply)) {
+                writer.write(from.reply());
+                writer.flush();
+            }
             serve(reader, writer, client);
         } catch (IOException e) {
             // 갑작스런 끊김은 흔한 일 - 경고 대신 일반 로그, 복제 쪽이 닫은 것이면 조용히
             if (!client.closing()) {
-                log("커넥션 %d (%s) 입출력 종료: %s", id, peer, e.getMessage());
+                log("커넥션 %d (%s) 입출력 종료: %s", client.id(), from.peer(), e.getMessage());
             }
         } finally {
             commandLoop.clientClosed(client);
             // 어떤 경로로 끝나도 1회 통보 - 접속 목록 유령 방지
             if (events.enabled()) {
-                events.publish(new Event.ClientDisconnected(id));
+                events.publish(new Event.ClientDisconnected(client.id()));
             }
         }
     }
@@ -81,7 +82,7 @@ final class Connection implements Runnable {
     private void serve(RespReader reader, RespWriter writer, Client client) throws IOException {
         List<CommandLoop.Request> batch = new ArrayList<>();
         // PSYNC·SYNC 뒤로는 소켓 쓰기를 복제 쪽 쓰기 스레드가 맡음 - 여기선 읽기만
-        boolean replica = false;
+        boolean replica = client.isReplica();
         while (true) {
             batch.clear();
             RespValue protocolError = null;
@@ -174,7 +175,7 @@ final class Connection implements Runnable {
     }
 
     /**
-     * 로딩 중 - 명령 하나씩 접속 스레드에서 판정, 통과한 것만 실행 큐로 (로드 끝나면 실행)
+     * 로딩 중 - 명령 하나씩 이 스레드에서 판정, 통과한 것만 실행 큐로 (로드 끝나면 실행)
      * 묶음 도중 로딩이 끝나면 나머지는 평소대로
      */
     private List<RespValue> repliesWhileLoading(List<CommandLoop.Request> batch, Client client)

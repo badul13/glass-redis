@@ -33,7 +33,7 @@ class AofRestartTest {
     }
 
     private RedisServer start(boolean rdbPreamble) throws IOException {
-        AppendOnlyLog aof = new AppendOnlyLog(new AppendOnlyLog.Config(dir, true, AppendOnlyLog.FsyncPolicy.EVERYSEC,
+        AppendOnlyLog aof = new AppendOnlyLog(new AppendOnlyLog.Config(dir, true, AppendOnlyLog.FsyncPolicy.ALWAYS,
                 100, 64L << 20, rdbPreamble), EventBus.NONE);
         RedisServer server = new RedisServer("127.0.0.1", 0, CommandRegistry.withBuiltins(), EventBus.NONE, aof);
         server.start();

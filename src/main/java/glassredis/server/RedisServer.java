@@ -16,8 +16,8 @@ import glassredis.store.Keyspace;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.net.ServerSocket;
-import java.net.Socket;
+import java.net.StandardSocketOptions;
+import java.nio.channels.ServerSocketChannel;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -27,10 +27,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
-/** 리스닝 소켓 + 커넥션당 가상 스레드 */
+/** 리스닝 소켓과 실행 스레드의 기동·종료 */
 public final class RedisServer implements AutoCloseable {
 
     /** tcp-backlog 기본값 */
@@ -50,10 +49,8 @@ public final class RedisServer implements AutoCloseable {
 
     private final Replicator.Config replication;
 
-    private final AtomicLong nextConnectionId = new AtomicLong(1);
     private final CountDownLatch stopped = new CountDownLatch(1);
 
-    private volatile boolean running;
     /** 프로세스 종료 - 테스트에서 교체 */
     private java.util.function.IntConsumer exit = System::exit;
 
@@ -78,8 +75,9 @@ public final class RedisServer implements AutoCloseable {
     public boolean requestShutdown(boolean sigint) {
         return commandLoop != null && commandLoop.requestShutdown(sigint);
     }
-    private ServerSocket serverSocket;
-    private ExecutorService connectionExecutor;
+    private ServerSocketChannel listener;
+    /** 레플리카 연결당 가상 스레드 하나 */
+    private ExecutorService replicaExecutor;
     private CommandLoop commandLoop;
 
     public RedisServer(String bindAddress, int port, CommandRegistry registry) {
@@ -133,15 +131,14 @@ public final class RedisServer implements AutoCloseable {
             aof = new AppendOnlyLog(AppendOnlyLog.Config.defaults(Path.of(".")), events);
         }
         // initServer 가 소켓을 먼저 열고 loadDataFromDisk - 로딩 중 접속은 -LOADING (processEventsWhileBlocked)
-        serverSocket = new ServerSocket();
+        listener = ServerSocketChannel.open();
         // 재시작 시 TIME_WAIT 주소 재사용
-        serverSocket.setReuseAddress(true);
-        serverSocket.bind(new InetSocketAddress(bindAddress, requestedPort), BACKLOG);
+        listener.setOption(StandardSocketOptions.SO_REUSEADDR, true);
+        listener.bind(new InetSocketAddress(bindAddress, requestedPort), BACKLOG);
 
-        running = true;
         commandLoop = new CommandLoop(keyspace, events, aof, snapshot, replication, this::close);
         commandLoop.registry(registry);
-        commandLoop.port(serverSocket.getLocalPort());
+        commandLoop.port(port());
         commandLoop.shutdownTimeout(shutdownTimeoutSeconds);
         // 신호로 시작한 종료가 저장까지 끝남 - 저장 없이 정리 후 프로세스 종료 (exit 0)
         commandLoop.onShutdownFinished(() -> {
@@ -150,8 +147,9 @@ public final class RedisServer implements AutoCloseable {
         });
         // 접속 받기 전에 로딩 시작 - 첫 접속부터 -LOADING
         commandLoop.beginLoading(masterHost != null && replication.replicaReadOnly());
-        connectionExecutor = Executors.newVirtualThreadPerTaskExecutor();
-        Thread.ofPlatform().name("glass-redis-acceptor").start(this::acceptLoop);
+        replicaExecutor = Executors.newVirtualThreadPerTaskExecutor();
+        commandLoop.networking().listen(listener, handOff -> replicaExecutor.submit(
+                new ReplicaConnection(handOff, registry, commandLoop, events, this::loading)));
 
         RdbLoader.Result loaded = null;
         // 마스터가 로드하며 버린 지난 만료 키 - 백로그에 DEL 로 (RDBFLAGS_FEED_REPL)
@@ -194,7 +192,7 @@ public final class RedisServer implements AutoCloseable {
     }
 
     public int port() {
-        return serverSocket.getLocalPort();
+        return listener.socket().getLocalPort();
     }
 
     /** 실행 스레드에서 스냅샷 - 서버 종료 중이거나 1초 내 미수신 시 null */
@@ -270,40 +268,19 @@ public final class RedisServer implements AutoCloseable {
     }
 
     private void stop(boolean save) {
-        running = false;
         try {
-            if (serverSocket != null) {
-                // accept() 깨우기
-                serverSocket.close();
-            }
-        } catch (IOException ignored) {
-            // 종료 중 - 알릴 곳 없음
-        }
-        if (connectionExecutor != null) {
-            // 응답 대기 중 커넥션 스레드도 이 인터럽트로 해제
-            connectionExecutor.shutdownNow();
-        }
-        if (commandLoop != null) {
-            if (save) {
-                commandLoop.shutdown();
-            } else {
-                commandLoop.close();
-            }
-        }
-    }
-
-    private void acceptLoop() {
-        try {
-            while (running) {
-                Socket socket = serverSocket.accept();
-                long id = nextConnectionId.getAndIncrement();
-                connectionExecutor.submit(new Connection(socket, registry, commandLoop, id, events, this::loading));
-            }
-        } catch (IOException e) {
-            if (running) {
-                System.err.println("[glass-redis] accept 루프가 중단되었습니다: " + e.getMessage());
+            if (commandLoop != null) {
+                if (save) {
+                    commandLoop.shutdown();
+                } else {
+                    commandLoop.close();
+                }
             }
         } finally {
+            if (replicaExecutor != null) {
+                // 응답 대기 중 레플리카 연결 스레드도 이 인터럽트로 해제 - 실행 스레드가 새로 넘기지 않게 된 뒤에
+                replicaExecutor.shutdownNow();
+            }
             stopped.countDown();
         }
     }

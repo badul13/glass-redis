@@ -3,7 +3,7 @@ package glassredis.observe;
 /**
  * 서버 사건 발행 창구
  * 발행 쪽은 enabled() 먼저 확인 후 이벤트 생성 - 꺼져 있을 때 비용 0
- * 실행 스레드·커넥션 스레드에서 동시 호출
+ * 실행 스레드·레플리카 연결 스레드에서 동시 호출
  */
 public interface EventBus {
 

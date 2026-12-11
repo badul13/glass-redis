@@ -23,6 +23,7 @@ import glassredis.store.Keyspace;
 import glassredis.store.encoding.Dict;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -42,22 +43,22 @@ import java.util.function.Function;
 /**
  * 모든 명령을 실행 스레드 하나에서 순차 실행
  * 키스페이스는 이 스레드 전용 - 락 없음
- * 커넥션 스레드는 큐 투입 후 응답 대기, 소켓 입출력도 커넥션 스레드 담당
+ * 클라이언트 소켓 입출력도 이 스레드 - 레플리카 연결만 따로 (ReplicaConnection)
  *
  * <pre>
- *   커넥션 스레드들 ─┐
- *   주기 타이머  ────┴─▶ 큐 ─▶ 실행 스레드 ─▶ 큐가 비면 beforeSleep: AOF write 후 응답 전달
+ *   클라이언트 소켓 ───────────────┐
+ *   레플리카 연결·주기 타이머 ─▶ 큐 ─┴─▶ 실행 스레드 ─▶ 바퀴마다 beforeSleep: AOF write 후 응답 전달
  * </pre>
- *
- * <p>실행 스레드는 플랫폼 스레드 - 계산만 하므로 가상 스레드 불필요
  */
 final class CommandLoop implements AutoCloseable {
 
     /** server.hz - CONFIG_DEFAULT_HZ, 주기 작업 박자·SLOW 만료 시간 한도 */
     static final int HZ = 10;
 
-    /** 무제한 큐 - 커넥션당 명령 묶음 1개 + 주기 작업 1개라 최대 커넥션 수 + 1 */
+    /** 클라이언트 소켓 밖에서 온 작업 - 레플리카 연결의 명령 묶음, 주기 작업, 대시보드 조회 */
     private final BlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
+
+    private final Networking networking;
 
     private final Thread thread = Thread.ofPlatform().name("glass-redis-executor").unstarted(this::runLoop);
 
@@ -124,12 +125,12 @@ final class CommandLoop implements AutoCloseable {
     private final Object loadingLock = new Object();
     /** 로딩 중 통과한 명령 - 로더의 진행 콜백이 로딩 스레드에서 실행 */
     private final List<Runnable> loadingTasks = new ArrayList<>();
-    /** beginLoading 때 찍은 거부 상태 - 접속 스레드가 읽음 */
+    /** beginLoading 때 찍은 거부 상태 - 레플리카 연결 스레드도 읽음 */
     private volatile RespValue loadingMisconf;
     private volatile boolean loadingReadOnly;
 
     /** 쓰기 명령 보류 표시 - 응답 아님, runBatch 가 나머지를 pausedBatches 로 */
-    private static final RespValue POSTPONED = new RespValue.Err("postponed");
+    static final RespValue POSTPONED = new RespValue.Err("postponed");
 
     /** shutdown_asap - 신호 받음, cron 이 종료 시도 (신호 처리기에선 플래그만) */
     private volatile boolean shutdownAsap;
@@ -168,8 +169,9 @@ final class CommandLoop implements AutoCloseable {
     CommandLoop(Keyspace keyspace, EventBus events, AppendOnlyLog aof, Snapshot snapshot,
                 Replicator.Config replication, Runnable onFatalError) {
         this.aof = aof;
+        this.networking = new Networking(this, events);
         this.persistence = new Persistence(keyspace, aof, snapshot);
-        this.master = new Replicator(replication, keyspace, persistence, queue::add,
+        this.master = new Replicator(replication, keyspace, persistence, this::post,
                 () -> System.currentTimeMillis() / 1000);
         persistence.replication(master);
         if (snapshot != null) {
@@ -213,7 +215,7 @@ final class CommandLoop implements AutoCloseable {
 
     /** 레플리카 연결에서 온 빈 줄 - RDB 로드 중인 레플리카가 살아 있다는 신호 */
     void replicaNewline(Client client) {
-        queue.add(() -> master.replicaNewline(client));
+        post(() -> master.replicaNewline(client));
     }
 
     /** 레플리카일 때 실행 스레드가 해 주는 일 */
@@ -264,7 +266,7 @@ final class CommandLoop implements AutoCloseable {
                 return "RDB 폴더를 fsync 하지 못함: " + e.getMessage();
             }
             log("MASTER <-> REPLICA 동기화: 메모리로 로드합니다");
-            // rdbLoad 의 startLoading - 로드 동안 다른 클라이언트는 -LOADING (접속 스레드가 판정)
+            // rdbLoad 의 startLoading - 로드 동안 다른 클라이언트는 -LOADING
             RdbLoader.Result loaded;
             beginLoading(master.deniesWrite(new Client(-1, null, 0)));
             try {
@@ -311,6 +313,45 @@ final class CommandLoop implements AutoCloseable {
         }
     }
 
+    Networking networking() {
+        return networking;
+    }
+
+    /** 실행 스레드에 작업 넣기 - 아무 스레드에서나 */
+    private void post(Runnable task) {
+        queue.add(task);
+        networking.wakeup();
+    }
+
+    /** 없는 명령이면 null */
+    Command find(byte[] name) {
+        return registry.find(name);
+    }
+
+    /**
+     * 클라이언트 명령 하나 - processCommand
+     *
+     * @param command 없는 명령이면 null
+     * @return 쓰기 보류 중이면 POSTPONED - 호출한 쪽이 postpone 으로 재개 예약
+     */
+    RespValue process(Command command, List<byte[]> argv, Client client) {
+        if (command == null) {
+            return Errors.unknownCommand(argv.get(0), argv.subList(1, argv.size()));
+        }
+        if (loading) {
+            RespValue rejected = rejectWhileLoading(command, argv, client);
+            if (rejected != null) {
+                return rejected;
+            }
+        }
+        return execute(command, argv, client);
+    }
+
+    /** 쓰기 보류가 풀리면 실행 */
+    void postpone(Runnable resume) {
+        pausedBatches.add(resume);
+    }
+
     void start() {
         running = true;
         thread.start();
@@ -349,7 +390,7 @@ final class CommandLoop implements AutoCloseable {
     /** 한 커넥션이 한 번에 받은 명령들 - 응답은 부분씩 (쓰기 보류 시) */
     CompletableFuture<Replies> submitBatch(List<Request> requests, Client client) {
         CompletableFuture<Replies> replies = new CompletableFuture<>();
-        queue.add(() -> {
+        post(() -> {
             // 묶음 시작 시 보낼 응답 없음 - 앞 묶음은 이미 flush 됨
             client.pendingReplies(false);
             runBatch(requests, 0, client, replies);
@@ -404,7 +445,7 @@ final class CommandLoop implements AutoCloseable {
 
     /** 커넥션이 끝남 - 레플리카였으면 정리 */
     void clientClosed(Client client) {
-        queue.add(() -> master.clientClosed(client));
+        post(() -> master.clientClosed(client));
     }
 
     /**
@@ -424,35 +465,35 @@ final class CommandLoop implements AutoCloseable {
      */
     <T> CompletableFuture<T> inspect(Function<Keyspace, T> reader) {
         CompletableFuture<T> result = new CompletableFuture<>();
-        queue.add(() -> result.complete(reader.apply(context.keyspace())));
+        post(() -> result.complete(reader.apply(context.keyspace())));
         return result;
     }
 
     /** 대시보드용 AOF 상태 - 실행 스레드에서 */
     CompletableFuture<AofSnapshot> aofSnapshot() {
         CompletableFuture<AofSnapshot> result = new CompletableFuture<>();
-        queue.add(() -> result.complete(aof.snapshot()));
+        post(() -> result.complete(aof.snapshot()));
         return result;
     }
 
     /** 대시보드용 RDB 상태 - 실행 스레드에서, RDB 없으면 null */
     CompletableFuture<RdbSnapshot> rdbSnapshot() {
         CompletableFuture<RdbSnapshot> result = new CompletableFuture<>();
-        queue.add(() -> result.complete(persistence.rdbSnapshot()));
+        post(() -> result.complete(persistence.rdbSnapshot()));
         return result;
     }
 
     /** 대시보드용 복제 상태 - 실행 스레드에서 */
     CompletableFuture<ReplicationSnapshot> replicationSnapshot() {
         CompletableFuture<ReplicationSnapshot> result = new CompletableFuture<>();
-        queue.add(() -> result.complete(master.view()));
+        post(() -> result.complete(master.view()));
         return result;
     }
 
     /**
      * 저장 없이 멈춤 - 비정상 종료와 같음
      * 큐에 남은 future는 미완료로 방치
-     * 대기 중 커넥션 스레드는 RedisServer.close()의 인터럽트로 해제
+     * 대기 중 레플리카 연결 스레드는 RedisServer.close()의 인터럽트로 해제
      * 실행 스레드가 멈춘 뒤 AOF 마무리 - 남은 버퍼 write와 fsync
      */
     @Override
@@ -468,7 +509,7 @@ final class CommandLoop implements AutoCloseable {
     /**
      * 한 번만 - 치명 오류(실행 스레드)와 종료 훅(다른 스레드)이 겹쳐도 저장은 한 번
      * 실행 스레드 종료를 끝까지 기다린 뒤 저장 - 시한 대기 후 진행 시 명령 실행과 직렬화가 동시에 돎
-     * 실행 스레드 자신이 호출하면 인터럽트 안 함 - 인터럽트 상태의 FileChannel 쓰기는 ClosedByInterruptException
+     * 실행 스레드는 인터럽트 대신 깨워서 멈춤 - 인터럽트 상태의 FileChannel 쓰기는 ClosedByInterruptException
      */
     private void stop(boolean save) {
         if (!stopping.compareAndSet(false, true)) {
@@ -483,9 +524,10 @@ final class CommandLoop implements AutoCloseable {
             running = false;
             cronTimer.shutdownNow();
             if (thread != Thread.currentThread()) {
-                thread.interrupt();
+                networking.wakeup();
                 interrupted = joinLoopThread();
             }
+            networking.close();
             master.close();
             if (save && !fatal) {
                 persistence.shutdown();
@@ -535,7 +577,7 @@ final class CommandLoop implements AutoCloseable {
     /** 타이머 스레드에서 호출 */
     private void requestCron() {
         if (cronQueued.compareAndSet(false, true)) {
-            queue.add(() -> {
+            post(() -> {
                 cronQueued.set(false);
                 serverCron();
             });
@@ -596,10 +638,14 @@ final class CommandLoop implements AutoCloseable {
         aof.flush();
         aof.publishFsyncedReploff();
         master.beforeSleep();
-        if (!pendingReplies.isEmpty()) {
-            pendingReplies.forEach(Runnable::run);
-            pendingReplies.clear();
-        }
+        sendReplies();
+    }
+
+    /** handleClientsWithPendingWrites */
+    private void sendReplies() {
+        networking.flushReplies();
+        pendingReplies.forEach(Runnable::run);
+        pendingReplies.clear();
     }
 
     private void runLoop() {
@@ -609,12 +655,13 @@ final class CommandLoop implements AutoCloseable {
                 // aeMain 한 바퀴 - beforeSleep → 대기 → afterSleep → 그때 준비된 이벤트 전부 처리
                 // 큐가 빌 때만 beforeSleep 하면 쉬지 않는 부하에서 AOF write·레플리카 전송·응답이 무한히 밀림
                 beforeSleep();
-                Runnable task = queue.take();
+                // 큐 확인 뒤에 들어온 작업은 wakeup 이 대기를 풀음
+                networking.poll(queue.isEmpty());
                 // afterSleep - 명령 밖에서 쓸 시각 스냅샷 갱신
                 context.keyspace().updateCommandTime();
                 // 이번 바퀴에 처리할 몫 - 처리 중 새로 들어온 것은 다음 바퀴 (epoll 이 돌려준 이벤트만 처리)
                 int fired = queue.size();
-                runTask(task);
+                networking.processEvents();
                 for (int i = 0; i < fired && running; i++) {
                     Runnable next = queue.poll();
                     if (next == null) {
@@ -622,8 +669,6 @@ final class CommandLoop implements AutoCloseable {
                     }
                     runTask(next);
                 }
-            } catch (InterruptedException e) {
-                return; // close()
             } catch (Throwable fatal) {
                 // Error 또는 내부 작업 예외 - 상태 신뢰 불가
                 // 이 스레드만 죽으면 모든 클라이언트 무한 대기 - 서버 전체 종료
@@ -640,7 +685,7 @@ final class CommandLoop implements AutoCloseable {
 
     /**
      * startLoading - 로딩하는 스레드에서 (기동 때는 실행 스레드 시작 전 main, 동기화 때는 실행 스레드)
-     * 거부 판정에 쓸 상태를 지금 찍어 둠 - 접속 스레드는 이 값만 읽음 (로드 동안 안 바뀜)
+     * 거부 판정에 쓸 상태를 지금 찍어 둠 - 레플리카 연결 스레드는 이 값만 읽음 (로드 동안 안 바뀜)
      */
     void beginLoading(boolean readOnlyReplica) {
         loadingMisconf = persistence.denyWrites();
@@ -655,17 +700,19 @@ final class CommandLoop implements AutoCloseable {
      * 그사이 들어온 loading 플래그 명령(ECHO·ROLE…)을 실행하고 응답까지 전달
      */
     void processEventsWhileLoading() {
+        try {
+            networking.poll(false);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        networking.processEvents();
         List<Runnable> tasks;
         synchronized (loadingLock) {
             tasks = List.copyOf(loadingTasks);
             loadingTasks.clear();
         }
-        if (tasks.isEmpty()) {
-            return;
-        }
         tasks.forEach(Runnable::run);
-        pendingReplies.forEach(Runnable::run);
-        pendingReplies.clear();
+        sendReplies();
     }
 
     /** stopLoading - 남은 것은 실행 큐로 (로딩 끝난 뒤 첫 작업들) */
@@ -673,13 +720,13 @@ final class CommandLoop implements AutoCloseable {
         processEventsWhileLoading();
         synchronized (loadingLock) {
             loading = false;
-            queue.addAll(loadingTasks);
+            loadingTasks.forEach(this::post);
             loadingTasks.clear();
         }
     }
 
     /**
-     * 로딩 중 processCommand - 접속 스레드에서
+     * 로딩 중 processCommand - 로딩하는 스레드 또는 레플리카 연결 스레드에서
      * 순서: 인자 수 → MISCONF → READONLY → LOADING, loading 플래그 명령은 통과 (null)
      */
     RespValue rejectWhileLoading(Command command, List<byte[]> argv, Client client) {
@@ -710,7 +757,7 @@ final class CommandLoop implements AutoCloseable {
             if (loading) {
                 loadingTasks.add(task);
             } else {
-                queue.add(task);
+                post(task);
             }
         }
         return out.thenCompose(CommandLoop::collect);
@@ -790,7 +837,7 @@ final class CommandLoop implements AutoCloseable {
         if (!pause && !pausedBatches.isEmpty()) {
             List<Runnable> resume = List.copyOf(pausedBatches);
             pausedBatches.clear();
-            resume.forEach(queue::add);
+            resume.forEach(this::post);
         }
     }
 

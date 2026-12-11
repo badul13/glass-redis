@@ -248,7 +248,7 @@ public final class RespReader {
     }
 
     /** 에러 문구용 1바이트 - 줄바꿈은 공백 (addReplyError 가 \r\n 을 공백으로) */
-    private static char printable(int b) {
+    static char printable(int b) {
         return b == '\r' || b == '\n' ? ' ' : (char) b;
     }
 

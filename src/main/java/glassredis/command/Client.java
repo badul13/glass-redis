@@ -6,7 +6,7 @@ import java.net.Socket;
 
 /**
  * 커넥션 하나의 서버 쪽 상태 - Redis client 구조체에서 명령이 쓰는 부분
- * 복제 필드는 실행 스레드 전용, lastInteraction 만 커넥션 스레드가 갱신
+ * 복제 필드는 실행 스레드 전용, lastInteraction 은 레플리카 연결 스레드도 갱신
  */
 public final class Client {
 
