@@ -50,6 +50,7 @@ AOF 는 Redis 처럼 기본 꺼짐:
 
 ```bash
 ./gradlew run --args="--appendonly yes"                     # ./appendonlydir 에 기록
+mkdir -p data                                               # --dir 은 있는 폴더만
 ./gradlew run --args="--appendonly yes --dir data --auto-aof-rewrite-min-size 64kb"
 ```
 
@@ -59,6 +60,7 @@ RDB 는 Redis 처럼 기본 save 규칙(`3600 1 300 100 60 10000`)으로 켜짐:
 
 ```bash
 ./gradlew run --args="--save ''"                            # 자동 저장 끔 (SAVE·BGSAVE 는 그대로)
+mkdir -p data                                               # --dir 은 있는 폴더만
 ./gradlew run --args="--dir data --save '60 1000'"          # 60초 안에 1000번 바뀌면 data/dump.rdb
 ```
 

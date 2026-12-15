@@ -235,7 +235,8 @@ class SnapshotTest {
 
         Event.RdbSaveFailed failed = (Event.RdbSaveFailed) seen.get(1);
         assertEquals("BGSAVE", failed.trigger());
-        assertTrue(failed.reason().startsWith("Write error while saving DB to the disk"));
+        assertTrue(failed.reason().startsWith("Error moving temp DB file temp-bg-"), failed.reason());
+        assertTrue(failed.reason().contains(" on the final destination blocked.rdb (in server root dir "), failed.reason());
         RdbSnapshot view = snapshot.view(false);
         assertFalse(view.lastBgsaveOk());
         assertTrue(view.deniesWrites());

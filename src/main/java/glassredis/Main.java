@@ -7,146 +7,60 @@ import glassredis.persistence.AofLoader;
 import glassredis.persistence.AppendOnlyLog;
 import glassredis.persistence.RdbLoader;
 import glassredis.persistence.Snapshot;
-import glassredis.replication.Replicator;
 import glassredis.server.RedisServer;
 
 import java.io.IOException;
-import java.nio.file.Path;
+import java.security.Security;
 import java.util.List;
-import java.util.Locale;
 
 public final class Main {
 
-    /** 6380 - 로컬 Redis 6379와 충돌 회피 */
-    private static final int DEFAULT_PORT = 6380;
-
-    /** 루프백 - 방화벽 팝업 회피, 도커 접속 시에만 --bind 0.0.0.0 */
-    private static final String DEFAULT_BIND = "127.0.0.1";
-
     public static void main(String[] args) throws Exception {
-        int port = DEFAULT_PORT;
-        String bind = DEFAULT_BIND;
-        // 대시보드는 인증 없음 - 서버를 0.0.0.0 으로 열어도 따로 지정해야 외부 공개
-        String dashboardBind = DEFAULT_BIND;
-        // shutdown-timeout - 종료 때 뒤처진 레플리카 대기 한도 (초)
-        long shutdownTimeout = 10;
-        int dashboardPort = DashboardServer.DEFAULT_PORT;
-        boolean dashboard = true;
-        // AOF - Redis 기본값
-        AppendOnlyLog.Config defaults = AppendOnlyLog.Config.defaults(Path.of("."));
-        Path dir = defaults.dir();
-        boolean appendOnly = defaults.enabled();
-        AppendOnlyLog.FsyncPolicy fsync = defaults.fsync();
-        int rewritePercentage = defaults.rewritePercentage();
-        long rewriteMinSize = defaults.rewriteMinSize();
-        boolean rdbPreamble = defaults.rdbPreamble();
-        Snapshot.Config rdbDefaults = Snapshot.Config.defaults(dir);
-        String dbFilename = rdbDefaults.filename();
-        List<Snapshot.SaveParam> saveParams = rdbDefaults.saveParams();
-        boolean stopWritesOnBgsaveError = rdbDefaults.stopWritesOnBgsaveError();
-        Replicator.Config repl = Replicator.Config.defaults();
-        boolean disklessSync = repl.disklessSync();
-        long disklessSyncDelay = repl.disklessSyncDelay();
-        long backlogSize = repl.backlogSize();
-        long backlogTtl = repl.backlogTtl();
-        long pingPeriod = repl.pingPeriod();
-        long replTimeout = repl.timeout();
-        long[] replicaOutputLimit = {repl.outputHardLimit(), repl.outputSoftLimit(), repl.outputSoftSeconds()};
-        boolean replicaReadOnly = repl.replicaReadOnly();
-        boolean ignoreDiskWriteErrors = repl.ignoreDiskWriteErrors();
-        String masterHost = null;
-        int masterPort = 0;
-
-        for (int i = 0; i < args.length; i++) {
-            switch (args[i]) {
-                case "--port", "-p" -> port = (int) ranged(requireValue(args, ++i, "--port"), "--port", 0, 65535);
-                case "--bind", "-b" -> bind = requireValue(args, ++i, "--bind");
-                case "--dashboard-bind" -> dashboardBind = requireValue(args, ++i, "--dashboard-bind");
-                case "--dashboard-port" ->
-                        dashboardPort = Integer.parseInt(requireValue(args, ++i, "--dashboard-port"));
-                case "--no-dashboard" -> dashboard = false;
-                case "--dir" -> dir = Path.of(requireValue(args, ++i, "--dir"));
-                case "--appendonly" -> appendOnly = yesNo(requireValue(args, ++i, "--appendonly"), "--appendonly");
-                case "--appendfsync" ->
-                        fsync = AppendOnlyLog.FsyncPolicy.parse(requireValue(args, ++i, "--appendfsync"));
-                case "--auto-aof-rewrite-percentage" ->
-                        rewritePercentage = (int) ranged(requireValue(args, ++i, "--auto-aof-rewrite-percentage"),
-                                "--auto-aof-rewrite-percentage", 0, Integer.MAX_VALUE);
-                case "--dbfilename" -> dbFilename = requireValue(args, ++i, "--dbfilename");
-                case "--save" -> saveParams = Snapshot.Config.parseSave(requireValue(args, ++i, "--save"));
-                case "--stop-writes-on-bgsave-error" -> stopWritesOnBgsaveError =
-                        yesNo(requireValue(args, ++i, "--stop-writes-on-bgsave-error"), "--stop-writes-on-bgsave-error");
-                case "--auto-aof-rewrite-min-size" ->
-                        rewriteMinSize = atLeast(memory(requireValue(args, ++i, "--auto-aof-rewrite-min-size")),
-                                "--auto-aof-rewrite-min-size", 0);
-                case "--aof-use-rdb-preamble" -> rdbPreamble =
-                        yesNo(requireValue(args, ++i, "--aof-use-rdb-preamble"), "--aof-use-rdb-preamble");
-                case "--repl-diskless-sync" -> disklessSync =
-                        yesNo(requireValue(args, ++i, "--repl-diskless-sync"), "--repl-diskless-sync");
-                case "--repl-diskless-sync-delay" ->
-                        disklessSyncDelay = ranged(requireValue(args, ++i, "--repl-diskless-sync-delay"),
-                                "--repl-diskless-sync-delay", 0, Integer.MAX_VALUE);
-                case "--repl-backlog-size" -> backlogSize = atLeast(memory(requireValue(args, ++i, "--repl-backlog-size")),
-                        "--repl-backlog-size", 1);
-                case "--repl-backlog-ttl" -> backlogTtl = ranged(requireValue(args, ++i, "--repl-backlog-ttl"),
-                        "--repl-backlog-ttl", 0, Long.MAX_VALUE);
-                case "--repl-ping-replica-period", "--repl-ping-slave-period" -> pingPeriod = ranged(
-                        requireValue(args, ++i, "--repl-ping-replica-period"), "--repl-ping-replica-period", 1, Integer.MAX_VALUE);
-                case "--shutdown-timeout" -> shutdownTimeout = ranged(requireValue(args, ++i, "--shutdown-timeout"),
-                        "--shutdown-timeout", 0, Integer.MAX_VALUE);
-                case "--repl-timeout" -> replTimeout = ranged(requireValue(args, ++i, "--repl-timeout"),
-                        "--repl-timeout", 1, Integer.MAX_VALUE);
-                case "--replicaof", "--slaveof" -> {
-                    masterHost = requireValue(args, ++i, "--replicaof");
-                    masterPort = Integer.parseInt(requireValue(args, ++i, "--replicaof"));
-                }
-                case "--replica-read-only", "--slave-read-only" -> replicaReadOnly =
-                        yesNo(requireValue(args, ++i, "--replica-read-only"), "--replica-read-only");
-                case "--replica-ignore-disk-write-errors" -> ignoreDiskWriteErrors = yesNo(
-                        requireValue(args, ++i, "--replica-ignore-disk-write-errors"), "--replica-ignore-disk-write-errors");
-                case "--client-output-buffer-limit" -> replicaOutputLimit =
-                        replicaOutputLimit(requireValue(args, ++i, "--client-output-buffer-limit"));
-                case "--help", "-h" -> {
-                    printUsage();
-                    return;
-                }
-                default -> {
-                    System.err.println("알 수 없는 옵션: " + args[i]);
-                    printUsage();
-                    System.exit(2);
-                }
-            }
+        Options options;
+        try {
+            options = Options.parse(args);
+        } catch (Options.ConfigError e) {
+            System.err.println(e.report());
+            System.exit(1);
+            return;
         }
+        if (options.help) {
+            printUsage();
+            return;
+        }
+        if (options.port == 0) {
+            System.err.println("[glass-redis] Configured to not listen anywhere, exiting.");
+            System.exit(1);
+        }
+        // 호스트 이름은 접속할 때마다 새로 조회 (getaddrinfo) - JVM 기본은 30초 기억, 마스터 주소가 바뀌면 늦게 따라감
+        Security.setProperty("networkaddress.cache.ttl", "0");
+        Security.setProperty("networkaddress.cache.negative.ttl", "0");
 
         CommandRegistry registry = CommandRegistry.withBuiltins();
 
         // 구독자 없으면 이벤트 생성 생략
         EventHub events = new EventHub();
 
-        AppendOnlyLog aof = new AppendOnlyLog(
-                new AppendOnlyLog.Config(dir, appendOnly, fsync, rewritePercentage, rewriteMinSize, rdbPreamble),
-                events);
-        Snapshot snapshot = new Snapshot(new Snapshot.Config(dir, dbFilename, saveParams, stopWritesOnBgsaveError), events);
-        Replicator.Config replication = new Replicator.Config(disklessSync, disklessSyncDelay,
-                repl.disklessSyncMaxReplicas(), backlogSize, backlogTtl, pingPeriod, replTimeout,
-                replicaOutputLimit[0], replicaOutputLimit[1], replicaOutputLimit[2], replicaReadOnly,
-                ignoreDiskWriteErrors);
-        RedisServer server = new RedisServer(bind, port, registry, events, aof, snapshot, replication);
-        if (masterHost != null) {
-            server.replicaOf(masterHost, masterPort);
+        AppendOnlyLog aof = new AppendOnlyLog(options.aof(), events);
+        Snapshot snapshot = new Snapshot(options.rdb(), events);
+        RedisServer server = new RedisServer(options.bind, options.port, registry, events, aof, snapshot,
+                options.replication());
+        if (options.masterHost != null) {
+            server.replicaOf(options.masterHost, options.masterPort);
         }
-        server.shutdownTimeout(shutdownTimeout);
+        server.shutdownTimeout(options.shutdownTimeout);
         server.start();
         installSignalHandlers(server);
         reportAof(aof);
         reportRdb(snapshot);
 
         System.out.printf("[glass-redis] %s:%d 에서 대기 중입니다. 지원 명령 %d개: %s%n",
-                bind, server.port(), registry.size(), registry.names());
+                options.bind, server.port(), registry.size(), registry.names());
         System.out.printf("[glass-redis] 접속: redis-cli -p %d   (또는 telnet %s %d)%n",
-                server.port(), bind, server.port());
+                server.port(), options.bind, server.port());
 
-        DashboardServer dashboardServer = dashboard ? startDashboard(dashboardBind, dashboardPort, events, server) : null;
+        DashboardServer dashboardServer = options.dashboard
+                ? startDashboard(options.dashboardBind, options.dashboardPort, events, server) : null;
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             if (dashboardServer != null) {
@@ -231,78 +145,6 @@ public final class Main {
                 aof.config().fsync().configName());
     }
 
-    private static boolean yesNo(String value, String option) {
-        return switch (value.toLowerCase(Locale.ROOT)) {
-            case "yes" -> true;
-            case "no" -> false;
-            default -> throw new IllegalArgumentException(option + " 에는 yes 또는 no 가 필요합니다");
-        };
-    }
-
-    /**
-     * client-output-buffer-limit 의 replica 클래스 - "replica <hard> <soft> <초>", slave 도 같은 뜻
-     * normal·pubsub 클래스는 이 서버에 해당 클라이언트 종류가 없어 받지 않음
-     */
-    private static long[] replicaOutputLimit(String value) {
-        String[] parts = value.trim().split("\\s+");
-        if (parts.length != 4) {
-            throw new IllegalArgumentException("--client-output-buffer-limit 에는 \"replica <hard> <soft> <초>\" 가 필요합니다");
-        }
-        String kind = parts[0].toLowerCase(Locale.ROOT);
-        if (!kind.equals("replica") && !kind.equals("slave")) {
-            throw new IllegalArgumentException("--client-output-buffer-limit 은 replica 클래스만 지원합니다: " + parts[0]);
-        }
-        return new long[]{memory(parts[1]), memory(parts[2]), Long.parseLong(parts[3])};
-    }
-
-    /** Redis 메모리 표기 - 1k=1000, 1kb=1024, m·mb, g·gb */
-    static long memory(String value) {
-        String text = value.toLowerCase(Locale.ROOT);
-        long unit = 1;
-        String[][] units = {{"gb", "1073741824"}, {"mb", "1048576"}, {"kb", "1024"}, {"g", "1000000000"},
-                {"m", "1000000"}, {"k", "1000"}, {"b", "1"}};
-        for (String[] u : units) {
-            if (text.endsWith(u[0])) {
-                unit = Long.parseLong(u[1]);
-                text = text.substring(0, text.length() - u[0].length());
-                break;
-            }
-        }
-        return Math.multiplyExact(Long.parseLong(text), unit);
-    }
-
-    /**
-     * 정수 설정 범위 - Redis config.c 의 createIntConfig 최소·최대와 동일
-     * 범위 밖 값 - 기동 거부 (예: ping 주기 0 → cron 나머지 연산 0 나누기)
-     */
-    static long ranged(String value, String option, long min, long max) {
-        long parsed;
-        try {
-            parsed = Long.parseLong(value);
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException(option + " 에는 정수가 필요합니다: " + value);
-        }
-        if (parsed < min || parsed > max) {
-            throw new IllegalArgumentException(option + " 범위 밖: " + value + " (" + min + "~" + max + ")");
-        }
-        return parsed;
-    }
-
-    /** 메모리 설정 하한 - Redis MEMORY_CONFIG 의 최솟값 */
-    static long atLeast(long value, String option, long min) {
-        if (value < min) {
-            throw new IllegalArgumentException(option + " 범위 밖: " + value + " (" + min + " 이상)");
-        }
-        return value;
-    }
-
-    private static String requireValue(String[] args, int index, String option) {
-        if (index >= args.length) {
-            throw new IllegalArgumentException(option + " 에는 값이 필요합니다");
-        }
-        return args[index];
-    }
-
     private static void printUsage() {
         System.out.println("""
                 사용법: glass-redis [옵션]
@@ -313,7 +155,7 @@ public final class Main {
                   --dashboard-port <번호>  대시보드 포트 (기본 8080)
                   --no-dashboard         대시보드를 띄우지 않는다
                   --appendonly yes|no    AOF 기록·복구 (기본 no)
-                  --dir <폴더>           AOF 폴더(appendonlydir)와 RDB 파일을 둘 곳 (기본 현재 폴더)
+                  --dir <폴더>           AOF 폴더(appendonlydir)와 RDB 파일을 둘 곳, 있는 폴더만 (기본 현재 폴더)
                   --dbfilename <이름>    RDB 파일 이름 (기본 dump.rdb) - AOF 꺼져 있으면 기동 시 여기서 복구
                   --save "<초> <횟수> ..."  이 시간 안에 이만큼 바뀌면 BGSAVE (기본 "3600 1 300 100 60 10000", ""는 끔)
                                          규칙이 있으면 종료(Ctrl+C) 때도 저장

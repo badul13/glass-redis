@@ -8,8 +8,10 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.UnknownHostException;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -120,12 +122,27 @@ final class MasterLink {
         deleteTemp();
     }
 
+    /** 이름 조회가 필요 없는 IP 주소 */
+    static boolean isAddress(String host) {
+        return host.indexOf(':') >= 0 || host.matches("[0-9.]+");
+    }
+
     /** @return 끝난 이유 */
     private String session() throws IOException, InterruptedException {
+        InetAddress address;
+        try {
+            address = InetAddress.getByName(host);
+        } catch (UnknownHostException e) {
+            return "Unable to connect to MASTER: " + e.getMessage();
+        }
+        touch();
+        if (!call(() -> owner.linkResolved(this))) {
+            return null;
+        }
         Socket s = new Socket();
         socket = s;
         try {
-            s.connect(new InetSocketAddress(host, port), (int) Math.max(1000, timeoutSeconds * 1000));
+            s.connect(new InetSocketAddress(address, port), (int) Math.max(1000, timeoutSeconds * 1000));
         } catch (IOException e) {
             return "Error condition on socket for SYNC: " + e.getMessage();
         }

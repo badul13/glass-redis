@@ -117,7 +117,7 @@ final class Persistence implements ServerControl, Replicator.Children {
         }
         String failure = aof.rewriteInBackground(keyspace, "BGREWRITEAOF");
         if (failure != null) {
-            log("AOF 재작성 시작 실패: " + failure);
+            log("AOF 재작성 시작 실패: %s", failure);
             return new RespValue.Err("ERR Can't execute an AOF background rewriting. "
                     + "Please check the server logs for more information.");
         }
@@ -134,7 +134,7 @@ final class Persistence implements ServerControl, Replicator.Children {
         }
         String failure = snapshot.save(keyspace, "SAVE");
         if (failure != null) {
-            log("RDB 저장 실패: " + failure);
+            log("RDB 저장 실패: %s", failure);
             return new RespValue.Err("ERR");
         }
         return RespValue.OK;
@@ -207,7 +207,6 @@ final class Persistence implements ServerControl, Replicator.Children {
         }
     }
 
-    /** prepareForShutdown - AOF 마무리 뒤 save 규칙 있으면 마지막 RDB */
     /**
      * finishShutdown 의 저장 부분 - 실행 스레드에서, 서버는 아직 돎
      * RDB 자식 중단 → AOF 재작성 중단(동기화 뒤 첫 재작성이면 종료 불가) → AOF fsync → 마지막 RDB
@@ -238,6 +237,7 @@ final class Persistence implements ServerControl, Replicator.Children {
             log("Saving the final RDB snapshot before exiting.");
             String failure = snapshot.save(keyspace, "shutdown");
             if (failure != null) {
+                log("%s", failure);
                 log("Error trying to save the DB, can't exit.");
                 return failure;
             }
@@ -262,7 +262,7 @@ final class Persistence implements ServerControl, Replicator.Children {
         }
         String failure = snapshot.shutdown(keyspace);
         if (failure != null) {
-            log("종료 전 RDB 저장 실패: " + failure);
+            log("종료 전 RDB 저장 실패: %s", failure);
         }
     }
 

@@ -43,10 +43,6 @@ public final class AppendOnlyLog implements AutoCloseable {
         /** fsync 없음 - OS 몫 */
         NO;
 
-        public static FsyncPolicy parse(String text) {
-            return valueOf(text.toUpperCase(Locale.ROOT));
-        }
-
         public String configName() {
             return name().toLowerCase(Locale.ROOT);
         }
@@ -776,12 +772,19 @@ public final class AppendOnlyLog implements AutoCloseable {
         }
         try {
             Files.createDirectories(aofDir);
+        } catch (IOException e) {
+            String reason = "Can't open or create append-only dir " + aofDir.getFileName() + ": " + Fsync.strerror(e);
+            publishFailure(reason);
+            return reason;
+        }
+        try {
             selectedDb = -1;
             flush(true);
             openNewIncr();
         } catch (IOException e) {
-            publishFailure("새 incr 파일을 열지 못함: " + e.getMessage());
-            return "Can't open the append-only file: " + e.getMessage();
+            String reason = "Can't open the append-only file: " + Fsync.strerror(e);
+            publishFailure(reason);
+            return reason;
         }
 
         long start = System.nanoTime();
@@ -797,7 +800,7 @@ public final class AppendOnlyLog implements AutoCloseable {
                 Files.write(temp, rdb != null ? rdb.finish() : commands);
                 Fsync.file(temp);
             } catch (IOException e) {
-                throw new RuntimeException(e);
+                throw new RuntimeException(Fsync.strerror(e), e);
             }
         }, rewriteThread);
         rewrite = new Rewrite(temp, written, start, currentSize);
@@ -883,7 +886,9 @@ public final class AppendOnlyLog implements AutoCloseable {
             next.markRewrittenIncrAsHistory(channel != null);
             next.persist(aofDir);
         } catch (IOException e) {
-            publishFailure("새 base 로 교체 실패: " + e.getMessage());
+            String reason = "새 base 로 교체 실패: " + Fsync.strerror(e);
+            publishFailure(reason);
+            System.err.println("[glass-redis] AOF 재작성 실패: " + reason);
             consecutiveRewriteFailures++;
             try {
                 Files.deleteIfExists(basePath);

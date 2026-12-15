@@ -269,14 +269,18 @@ final class ReplicaSide {
 
     // ---------------------------------------------------------------- 연결
 
-    /** connectWithMaster */
+    /**
+     * connectWithMaster - 이름 조회가 끝나야 CONNECTING, 조회 중·조회 실패는 CONNECT 그대로
+     * Redis 는 조회하는 동안 서버 전체가 멈춤, 여기선 링크 스레드에서 조회해 명령은 계속 처리
+     */
     private void connectWithMaster() {
         Path dir = children.rdbFile() != null && children.rdbFile().getParent() != null
                 ? children.rdbFile().getParent() : Path.of(".");
         link = new MasterLink(this, masterHost, masterPort, executor, clock, dir, config.timeout());
-        replState = ReplState.CONNECTING;
-        log("MASTER <-> REPLICA 동기화 시작");
         events.add("link", masterHost + ":" + masterPort, "Connecting to MASTER");
+        if (MasterLink.isAddress(masterHost)) {
+            linkResolved(link);
+        }
         link.start();
     }
 
@@ -293,6 +297,18 @@ final class ReplicaSide {
     }
 
     // 링크 스레드가 실행 스레드로 부르는 것 - 낡은 링크면 무시
+
+    /** 접속 시작 - 주소를 이미 알면 connectWithMaster 에서 바로 */
+    boolean linkResolved(MasterLink from) {
+        if (from != link) {
+            return false;
+        }
+        if (replState == ReplState.CONNECT) {
+            replState = ReplState.CONNECTING;
+            log("MASTER <-> REPLICA 동기화 시작");
+        }
+        return true;
+    }
 
     boolean linkConnected(MasterLink from) {
         if (from != link) {
@@ -549,7 +565,8 @@ final class ReplicaSide {
             log("마스터 타임아웃: 데이터도 PING 도 받지 못했습니다");
             freeMaster(true);
         }
-        if (replState == ReplState.CONNECT) {
+        // link 있음 - 이름 조회 중
+        if (replState == ReplState.CONNECT && link == null) {
             log("마스터 %s:%d 에 연결합니다", masterHost, masterPort);
             connectWithMaster();
         }

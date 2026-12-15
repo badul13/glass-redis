@@ -123,12 +123,17 @@ public final class RdbLoader {
         try {
             data = Files.readAllBytes(file);
         } catch (NoSuchFileException e) {
-            return new Result(Status.NOT_EXIST, 0, 0, 0, 0, 0, null, null, null, -1, -1);
+            return notExist();
         } catch (IOException e) {
             return new Result(Status.FAILED, 0, 0, 0, 0, 0, null,
-                    "can't open the RDB file " + file + " for reading: " + e.getMessage(), null, -1, -1);
+                    "can't open the RDB file " + file + " for reading: " + Fsync.strerror(e), null, -1, -1);
         }
         return load(data, keyspace, start, options);
+    }
+
+    /** 파일 없음 - 빈 데이터로 기동 */
+    static Result notExist() {
+        return new Result(Status.NOT_EXIST, 0, 0, 0, 0, 0, null, null, null, -1, -1);
     }
 
     static Result load(byte[] data, Keyspace keyspace) {

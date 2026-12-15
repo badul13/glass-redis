@@ -6,11 +6,17 @@ import glassredis.observe.RdbSnapshot;
 import glassredis.store.Keyspace;
 
 import java.io.IOException;
+import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.OptionalLong;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -57,30 +63,43 @@ public final class Snapshot {
             return new Config(dir, "dump.rdb");
         }
 
-        /**
-         * save 설정 문자열 - "초 횟수" 쌍 나열, 빈 문자열이면 끔
-         *
-         * @throws IllegalArgumentException 쌍이 안 맞거나 음수
-         */
+        /** save 설정 문자열 - 공백으로 나눠 해석, 빈 문자열이면 끔 */
         public static List<SaveParam> parseSave(String text) {
-            String trimmed = text.trim();
-            if (trimmed.isEmpty()) {
+            return parseSave(text.isBlank() ? List.of() : List.of(text.strip().split("\\s+")));
+        }
+
+        /**
+         * setConfigSaveOption - "초 횟수" 쌍 나열, 비었거나 "" 하나면 끔
+         *
+         * @throws IllegalArgumentException 쌍이 안 맞거나 초 1 미만·횟수 음수
+         */
+        public static List<SaveParam> parseSave(List<String> values) {
+            if (values.size() == 1 && values.get(0).isEmpty()) {
                 return List.of();
             }
-            String[] parts = trimmed.split("\\s+");
-            if (parts.length % 2 != 0) {
-                throw new IllegalArgumentException("save 에는 '초 횟수' 쌍이 필요합니다: " + text);
-            }
             List<SaveParam> params = new ArrayList<>();
-            for (int i = 0; i < parts.length; i += 2) {
-                long seconds = Long.parseLong(parts[i]);
-                long changes = Long.parseLong(parts[i + 1]);
-                if (seconds < 1 || changes < 0) {
-                    throw new IllegalArgumentException("save 값이 잘못됐습니다: " + text);
+            for (int i = 0; i < values.size(); i += 2) {
+                OptionalLong seconds = strtoll(values.get(i));
+                OptionalLong changes = i + 1 < values.size() ? strtoll(values.get(i + 1)) : OptionalLong.empty();
+                if (seconds.isEmpty() || changes.isEmpty() || seconds.getAsLong() < 1 || changes.getAsLong() < 0) {
+                    throw new IllegalArgumentException("Invalid save parameters");
                 }
-                params.add(new SaveParam(seconds, changes));
+                params.add(new SaveParam(seconds.getAsLong(), changes.getAsLong()));
             }
             return params;
+        }
+
+        /** strtoll(10진) 로 끝까지 읽힌 값 - 앞 공백·부호·0 허용, 넘치면 최대·최소로, 나머지가 남으면 빈 값 */
+        public static OptionalLong strtoll(String text) {
+            if (text.isEmpty()) {
+                return OptionalLong.of(0);
+            }
+            if (!text.matches("\\s*[+-]?[0-9]+")) {
+                return OptionalLong.empty();
+            }
+            BigInteger value = new BigInteger(text.strip());
+            return OptionalLong.of(value.max(BigInteger.valueOf(Long.MIN_VALUE))
+                    .min(BigInteger.valueOf(Long.MAX_VALUE)).longValue());
         }
     }
 
@@ -177,7 +196,8 @@ public final class Snapshot {
 
     /** 기동 복구·레플리카 전체 동기화 - 레플리카면 지난 만료 키도 유지 */
     public RdbLoader.Result load(Keyspace keyspace, RdbLoader.Options options) {
-        loadResult = RdbLoader.load(file, keyspace, options);
+        // dbfilename "" - fopen("") 처럼 파일 없음으로
+        loadResult = config.filename().isEmpty() ? RdbLoader.notExist() : RdbLoader.load(file, keyspace, options);
         return loadResult;
     }
 
@@ -237,6 +257,7 @@ public final class Snapshot {
             dirty = 0;
             lastSave = clock.getAsLong();
             lastBgsaveOk = true;
+            System.out.println("[glass-redis] DB saved on disk");
             long total = System.nanoTime() - start;
             publishFinished(trigger, false, content.length, total, total - serializeNanos, saved);
         } else {
@@ -470,36 +491,63 @@ public final class Snapshot {
     }
 
     /**
-     * 임시 파일 → fsync → 이름 바꾸기, 실패 시 임시 파일 삭제
+     * 임시 파일 → fsync → 이름 바꾸기, 실패 시 임시 파일 삭제 (rdbSaveInternal, rdbSave)
      *
      * @param killed 이름 바꾸기 전에 서면 임시 파일 지우고 Killed
+     * @return 실패 사유 - Redis 로그 문구 그대로, 성공이면 null
      */
     private String writeFile(byte[] content, Path temp, AtomicBoolean killed) {
+        Path root = config.dir().toAbsolutePath().normalize();
+        FileChannel channel;
         try {
-            Files.createDirectories(config.dir());
-            Files.write(temp, content);
-            Fsync.file(temp);
+            channel = FileChannel.open(temp, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING,
+                    StandardOpenOption.WRITE);
+        } catch (IOException e) {
+            return "Failed opening the temp RDB file " + temp.getFileName() + " (in server root dir " + root
+                    + ") for saving: " + Fsync.strerror(e);
+        }
+        String step = "rdbSaveRio";
+        try (channel) {
+            ByteBuffer out = ByteBuffer.wrap(content);
+            while (out.hasRemaining()) {
+                channel.write(out);
+            }
+            step = "fsync";
+            channel.force(true);
+        } catch (IOException e) {
+            deleteQuietly(temp);
+            return "Write error while saving DB to the disk(" + step + "): " + Fsync.strerror(e);
+        }
+        try {
             synchronized (replaceLock) {
                 if (killed.get()) {
                     Files.deleteIfExists(temp);
                     throw new Killed();
                 }
+                if (config.filename().isEmpty()) {
+                    throw new NoSuchFileException(""); // rename(temp, "")
+                }
                 Fsync.replace(temp, file);
             }
         } catch (IOException e) {
-            try {
-                Files.deleteIfExists(temp);
-            } catch (IOException ignored) {
-                // 다음 저장이 덮어씀
-            }
-            return "Write error while saving DB to the disk: " + e.getMessage();
+            deleteQuietly(temp);
+            return "Error moving temp DB file " + temp.getFileName() + " on the final destination "
+                    + config.filename() + " (in server root dir " + root + "): " + Fsync.strerror(e);
         }
         try {
             // rdbSave - 이름 바꾼 뒤 폴더도 fsync, 실패면 저장 실패
             Fsync.directoryOf(file);
         } catch (IOException e) {
-            return "Failed to fsync directory while saving DB: " + e.getMessage();
+            return "Failed to fsync directory while saving DB: " + Fsync.strerror(e);
         }
         return null;
+    }
+
+    private static void deleteQuietly(Path path) {
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException ignored) {
+            // 다음 저장이 덮어씀
+        }
     }
 }
